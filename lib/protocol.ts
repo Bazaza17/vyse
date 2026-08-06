@@ -161,12 +161,10 @@ export function describePacket(packet: Packet): string {
   } else if (p.verbs.includes("ACK")) {
     parts.push(`Acknowledged${where ? ` — ${where.toLowerCase()}` : ""}`);
   } else if (p.verbs.includes("CMD")) {
-    const action = p.verbs.includes("HOLD")
-      ? "hold position"
-      : p.verbs.includes("GO")
-        ? "proceed"
-        : "directive";
-    parts.push(`Command: ${action}${where ? ` to ${where.toLowerCase()}` : ""}`);
+    const hold = p.verbs.includes("HOLD");
+    const action = hold ? "hold position" : p.verbs.includes("GO") ? "proceed" : "directive";
+    const at = hold ? "at" : "to";
+    parts.push(`Command: ${action}${where ? ` ${at} ${where.toLowerCase()}` : ""}`);
   } else if (p.verbs.includes("SITREP")) {
     parts.push(`Situation report${where ? ` for ${where.toLowerCase()}` : ""}`);
   } else if (where) {

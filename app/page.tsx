@@ -173,8 +173,18 @@ export default function Page() {
     async (text: string) => {
       if (!text.trim() || transmitting) return;
       setBusy("compressing");
+      setError(null);
       const { packet, source } = await compress(currentState(), text);
       setBusy(null);
+
+      if (!packet) {
+        // Better a visible failure than a confident wrong packet on the air.
+        setError(
+          `Couldn't compress "${text}" — name a sector (S1–S8) and what's happening, e.g. "sector 6, people trapped, urgent". With an ANTHROPIC_API_KEY set, the agent handles freeform wording.`
+        );
+        return;
+      }
+
       setIntent("");
       await send(packet, describeOutgoing(packet), source);
     },

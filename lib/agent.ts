@@ -31,7 +31,8 @@ export type ExpandResult = {
 };
 
 export type CompressResult = {
-  packet: string;
+  /** null when neither the agent nor the tables could represent the intent. */
+  packet: string | null;
   source: "agent" | "tables";
 };
 
@@ -60,13 +61,16 @@ async function ask<T>(body: unknown): Promise<T | null> {
 
 // ------------------------------------------------------- compress (tables)
 
+// Order matters — first match wins. Note "casualt" is deliberately NOT a MED
+// trigger: "no casualties" would then read as "medical assistance required",
+// which is the opposite of what the operator said. Counts are parsed separately.
 const STATUS_KEYWORDS: [RegExp, StatusCode][] = [
-  [/\b(medic|injur|wound|casualt|hurt|bleed|triage|ems)/i, "MED"],
+  [/\b(medic|injur|wound|hurt|bleed|triage|ems|ambulance)/i, "MED"],
   [/\b(fire|burn|smoke|flame)/i, "FIRE"],
-  [/\b(trap|pinned|buried|collapse|under\s+rubble)/i, "TRAP"],
+  [/\b(trap|pinned|buried|stuck|collapse|under\s+(the\s+)?rubble)/i, "TRAP"],
   [/\b(evac|evacuat|moving\s+out|relocat)/i, "EVAC"],
   [/\b(block|impass|debris|obstruct|road\s+out|bridge)/i, "BLK"],
-  [/\b(hazmat|hazard|chemical|gas\s+leak|fuel|toxic|spill)/i, "HAZ"],
+  [/\b(hazmat|hazard|chemical|gas\b|fuel|toxic|spill|fumes)/i, "HAZ"],
   [/\b(clear|cleared|secure|all\s+good|nothing|empty|no\s+one)/i, "CLR"],
 ];
 
@@ -91,15 +95,27 @@ function severityFrom(text: string): "L" | "M" | "H" | null {
   return null;
 }
 
-/** Freeform intent → wire packet, using nothing but string matching. */
-export function fallbackCompress(state: AgentState, intent: string): string {
+/**
+ * Freeform intent → wire packet, using nothing but string matching.
+ *
+ * Returns null when it cannot honestly represent the intent. Transmitting a
+ * confident guess is the worst outcome here: the operator believes they said
+ * one thing, the far end acts on another, and it looks like a decode failure.
+ * Silence with an explanation beats a wrong packet on the air.
+ */
+export function fallbackCompress(state: AgentState, intent: string): string | null {
   const text = intent.trim();
-  if (!text) return "REQ|SITREP";
+  if (!text) return null;
 
   const sector = sectorFrom(text);
 
   // verbs first — they change the whole shape of the packet
-  if (/\b(sitrep|status\s+report|report\s+in|what.?s\s+your\s+status)/i.test(text)) {
+  // "Request situation report" is a shipped preset — it must match here.
+  if (
+    /\b(sit\s?rep|situation\s+report|status\s+report|report\s+in|what.?s\s+your\s+status)/i.test(
+      text
+    )
+  ) {
     return "REQ|SITREP";
   }
   if (/\b(acknowledg|ack\b|copy\s+that|roger|wilco)/i.test(text)) {
@@ -116,17 +132,19 @@ export function fallbackCompress(state: AgentState, intent: string): string {
   const casualties = casualtiesFrom(text);
   const severity = severityFrom(text);
 
-  if (!sector && !status) {
-    // nothing recognisable — say so on the wire rather than transmitting noise
-    return state.role === "command" ? "REQ|SITREP" : "REQ|SITREP";
-  }
+  // A report is only meaningful with a location. "three injured somewhere" is
+  // not a packet — it's a question for the operator.
+  if (!sector) return null;
 
-  return buildPacket([
+  const packet = buildPacket([
     sector,
     casualties !== null ? `C${casualties}` : null,
     status,
     severity,
   ]);
+
+  // Grammar needs 2–4 fields. A bare "S6" would go out as one.
+  return isWellFormed(packet) ? packet : null;
 }
 
 // --------------------------------------------------------- expand (tables)
@@ -181,7 +199,7 @@ export function fallbackExpand(state: AgentState, packet: Packet): ExpandResult 
 
 // ------------------------------------------------------------ public API
 
-/** situation → packet. Always returns ≤24 chars matching the grammar. */
+/** situation → packet. Returns ≤24 chars matching the grammar, or null. */
 export async function compress(
   state: AgentState,
   intent: string
