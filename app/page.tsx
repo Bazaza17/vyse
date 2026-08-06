@@ -180,7 +180,7 @@ export default function Page() {
       if (!packet) {
         // Better a visible failure than a confident wrong packet on the air.
         setError(
-          `Couldn't compress "${text}" — name a sector (S1–S8) and what's happening, e.g. "sector 6, people trapped, urgent". With an ANTHROPIC_API_KEY set, the agent handles freeform wording.`
+          `Couldn't compress "${text}" — nothing transmitted. Try one of the presets below, or name a sector plus what's happening: "sector 6, people trapped, urgent".`
         );
         return;
       }
@@ -297,6 +297,17 @@ export default function Page() {
             </button>
           </div>
 
+          {/* Sits under the input, not at the bottom of the page — a failure
+              nobody notices is the same as a wrong packet. */}
+          {error && (
+            <p
+              role="alert"
+              className="rounded-lg border border-alert bg-alert/15 p-3 text-sm leading-snug text-alert"
+            >
+              {error}
+            </p>
+          )}
+
           <div className="flex flex-wrap gap-2">
             {presets.map((p) => (
               <button
@@ -352,12 +363,6 @@ export default function Page() {
           SIMULATE RX (dev)
         </button>
       </footer>
-
-      {error && (
-        <p className="rounded-lg border border-alert/40 bg-alert/10 p-3 text-xs text-alert">
-          {error}
-        </p>
-      )}
     </main>
   );
 }
