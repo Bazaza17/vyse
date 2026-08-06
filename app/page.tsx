@@ -10,6 +10,7 @@ import { compress, describeOutgoing, expand } from "@/lib/agent";
 import {
   makePacket,
   mergeSituation,
+  parsePacket,
   toSituationEntry,
   type AgentState,
   type Packet,
@@ -25,6 +26,17 @@ type Role = AgentState["role"];
 // Don't answer the same packet twice, and never machine-gun the channel.
 const REPLY_COOLDOWN_MS = 6000;
 const REPLY_DELAY_MS = 900;
+
+// Link layer. Anything referencing the same sector counts as an
+// acknowledgement — the ACK rides on the reply the far side was already going
+// to send, so reliability costs no extra airtime. Worst case round trip is
+// ~1.5s out + up to 3.5s of agent + 0.9s pause + 1.5s back, so the window has
+// to clear 8s or we'd resend over a reply that was already on its way.
+const ACK_WINDOW_MS = 8000;
+const MAX_ATTEMPTS = 2; // original plus one retransmit
+
+let logSeq = 0;
+const nextId = () => `e${++logSeq}`;
 
 export default function Page() {
   const [role, setRole] = useState<Role | null>(null);
@@ -81,6 +93,83 @@ export default function Page() {
     setLog((prev) => [entry, ...prev].slice(0, 40));
   }, []);
 
+  const patchLog = useCallback((id: string, patch: Partial<UiLogEntry>) => {
+    setLog((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+  }, []);
+
+  // id -> what we're still waiting to hear back about
+  const pendingRef = useRef(
+    new Map<
+      string,
+      { raw: string; sector: string; attempts: number; timer: ReturnType<typeof setTimeout> }
+    >()
+  );
+
+  useEffect(() => {
+    const pending = pendingRef.current;
+    return () => pending.forEach((p) => clearTimeout(p.timer));
+  }, []);
+
+  // armAck retransmits, and send() arms it — a cycle. The ref breaks it.
+  const armAckRef = useRef<
+    (id: string, raw: string, sector: string, attempts: number, delay?: number) => void
+  >(() => {});
+
+  const armAck = useCallback(
+    (id: string, raw: string, sector: string, attempts: number, delay = ACK_WINDOW_MS) => {
+      // Jitter, so two devices that both time out don't retransmit in unison
+      // and collide forever.
+      const timer = setTimeout(async () => {
+        const p = pendingRef.current.get(id);
+        if (!p) return;
+
+        if (p.attempts >= MAX_ATTEMPTS) {
+          pendingRef.current.delete(id);
+          patchLog(id, { ack: "failed" });
+          return;
+        }
+        if (acoustic.isBusy()) {
+          armAckRef.current(id, raw, sector, p.attempts, 1500); // wait out the channel
+          return;
+        }
+
+        const next = p.attempts + 1;
+        patchLog(id, { ack: "pending", tries: next });
+        setTransmitting(true);
+        try {
+          await acoustic.transmit(raw);
+        } catch {
+          // a failed retransmit is just signal loss; the timer below decides
+        } finally {
+          setTransmitting(false);
+        }
+        armAckRef.current(id, raw, sector, next);
+      }, delay + Math.random() * 1000);
+
+      pendingRef.current.set(id, { raw, sector, attempts, timer });
+    },
+    [patchLog]
+  );
+
+  useEffect(() => {
+    armAckRef.current = armAck;
+  }, [armAck]);
+
+  /** Anything mentioning the sector we're waiting on counts as an ACK. */
+  const resolveAcks = useCallback(
+    (packet: Packet) => {
+      const inbound = parsePacket(packet);
+      if (!inbound.sector) return;
+      for (const [id, p] of pendingRef.current) {
+        if (p.sector !== inbound.sector) continue;
+        clearTimeout(p.timer);
+        pendingRef.current.delete(id);
+        patchLog(id, { ack: "acked" });
+      }
+    },
+    [patchLog]
+  );
+
   /** Put a packet on the air and log it. */
   const send = useCallback(
     async (
@@ -90,10 +179,18 @@ export default function Page() {
       intentBytes?: number
     ) => {
       setTransmitting(true);
+      const id = nextId();
       try {
         await acoustic.transmit(raw);
         setLastSent(raw);
+
+        // Only reports need acknowledging. ACKs are terminal by definition,
+        // and acking an ack is how you fill a room with tones forever.
+        const parsed = parsePacket(makePacket(raw));
+        const wantsAck = !parsed.verbs.includes("ACK") && !!parsed.sector;
+
         pushLog({
+          id,
           dir: "tx",
           raw,
           meaning,
@@ -101,7 +198,11 @@ export default function Page() {
           source,
           intentBytes,
           airtimeMs: acoustic.lastAirtime(),
+          ack: wantsAck ? "pending" : undefined,
+          tries: wantsAck ? 1 : undefined,
         });
+
+        if (wantsAck && parsed.sector) armAckRef.current(id, raw, parsed.sector, 1);
         setSituation((prev) =>
           mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
         );
@@ -119,10 +220,12 @@ export default function Page() {
     async (packet: Packet) => {
       setPulseAt(Date.now());
       setBusy("expanding");
+      resolveAcks(packet);
 
       const result = await expand(currentState(), packet);
 
       pushLog({
+        id: nextId(),
         dir: "rx",
         raw: packet.raw,
         meaning: result.meaning,
@@ -144,7 +247,7 @@ export default function Page() {
       await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
       await send(result.reply, describeOutgoing(result.reply), result.source);
     },
-    [currentState, pushLog, send]
+    [currentState, pushLog, resolveAcks, send]
   );
 
   /** Role select doubles as the user gesture that unlocks audio. */

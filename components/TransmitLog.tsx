@@ -8,11 +8,21 @@ import type { LogEntry } from "@/lib/protocol";
 
 /** LogEntry plus which path produced the meaning. Additive — protocol.ts is frozen. */
 export type UiLogEntry = LogEntry & {
+  id: string;
   source?: "agent" | "tables";
   confidence?: "clean" | "partial";
   /** What the operator actually typed, in bytes, before the agent compressed it. */
   intentBytes?: number;
   airtimeMs?: number;
+  /** Link layer: did anything come back referencing this sector? */
+  ack?: "pending" | "acked" | "failed";
+  tries?: number;
+};
+
+const ACK_LABEL: Record<string, { text: string; cls: string }> = {
+  pending: { text: "AWAITING ACK", cls: "text-dim" },
+  acked: { text: "ACK ✓", cls: "text-live" },
+  failed: { text: "NO ACK — LOST", cls: "text-alert" },
 };
 
 export function packetBytes(raw: string): number {
@@ -38,11 +48,11 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
 
   return (
     <ol className="space-y-2">
-      {entries.map((e, i) => {
+      {entries.map((e) => {
         const tx = e.dir === "tx";
         return (
           <li
-            key={`${e.at}-${i}`}
+            key={e.id}
             className={`rounded-lg border bg-panel p-3 ${
               tx ? "border-signal/30" : "border-live/30"
             }`}
@@ -54,6 +64,12 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
               <span className="text-dim">{clock(e.at)}</span>
               {e.confidence === "partial" && (
                 <span className="text-alert">PARTIAL</span>
+              )}
+              {e.ack && (
+                <span className={ACK_LABEL[e.ack].cls}>
+                  {ACK_LABEL[e.ack].text}
+                  {e.tries && e.tries > 1 ? ` ·RESENT ×${e.tries - 1}` : ""}
+                </span>
               )}
               <span className="ml-auto text-dim">
                 {e.source === "agent" ? "AGENT" : "CODE TABLE"}
