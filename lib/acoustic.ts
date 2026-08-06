@@ -39,8 +39,22 @@ let isTransmitting = false;
 //
 // If the room is loud, switch to AUDIBLE_NORMAL. It is the single most
 // effective knob you have and it costs 0.4s of airtime.
-const PROTOCOL_KEY = "GGWAVE_PROTOCOL_AUDIBLE_FAST";
+//
+// Switchable at runtime so the band can change mid-demo — but BOTH DEVICES
+// MUST MATCH. A mismatch decodes nothing, silently.
+export const BANDS = {
+  AUDIBLE: "GGWAVE_PROTOCOL_AUDIBLE_FAST",
+  ROBUST: "GGWAVE_PROTOCOL_AUDIBLE_NORMAL",
+  ULTRASOUND: "GGWAVE_PROTOCOL_ULTRASOUND_FAST",
+} as const;
+
+export type Band = keyof typeof BANDS;
+
+let band: Band = "AUDIBLE";
 const VOLUME = 15; // 1-100. Higher = more range, more distortion.
+
+/** Airtime of the last packet played, for the on-screen codec readout. */
+let lastAirtimeMs = 0;
 
 // ggwave's own default is 3. 4 is what the reference web client ships —
 // it makes the start-of-transmission marker harder to trigger on noise.
@@ -124,7 +138,20 @@ export function isBusy(): boolean {
 }
 
 export function protocolName(): string {
-  return PROTOCOL_KEY.replace("GGWAVE_PROTOCOL_", "");
+  return BANDS[band].replace("GGWAVE_PROTOCOL_", "");
+}
+
+export function currentBand(): Band {
+  return band;
+}
+
+/** Both devices must call this with the same value or nothing decodes. */
+export function setBand(next: Band): void {
+  band = next;
+}
+
+export function lastAirtime(): number {
+  return lastAirtimeMs;
 }
 
 async function play(text: string, gateMic: boolean): Promise<void> {
@@ -136,7 +163,7 @@ async function play(text: string, gateMic: boolean): Promise<void> {
     const waveform = ggwave.encode(
       instance,
       text,
-      ggwave.ProtocolId[PROTOCOL_KEY],
+      ggwave.ProtocolId[BANDS[band]],
       VOLUME
     );
 
@@ -149,6 +176,7 @@ async function play(text: string, gateMic: boolean): Promise<void> {
     src.connect(audioCtx.destination);
 
     const durationMs = (samples.length / audioCtx.sampleRate) * 1000;
+    lastAirtimeMs = Math.round(durationMs);
 
     await new Promise<void>((resolve) => {
       let settled = false;

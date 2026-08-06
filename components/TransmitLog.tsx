@@ -10,7 +10,14 @@ import type { LogEntry } from "@/lib/protocol";
 export type UiLogEntry = LogEntry & {
   source?: "agent" | "tables";
   confidence?: "clean" | "partial";
+  /** What the operator actually typed, in bytes, before the agent compressed it. */
+  intentBytes?: number;
+  airtimeMs?: number;
 };
+
+export function packetBytes(raw: string): number {
+  return new TextEncoder().encode(raw).length;
+}
 
 function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], {
@@ -63,8 +70,22 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
               >
                 {e.raw}
               </code>
+              {/* The codec, stated in numbers. This is the whole thesis:
+                  a paragraph of intent became nine bytes of sound. */}
               <span className="text-xs text-dim">
-                {new TextEncoder().encode(e.raw).length} bytes
+                {e.intentBytes ? (
+                  <>
+                    <span className="text-fg/70">{e.intentBytes} B</span> intent →{" "}
+                    <span className="text-fg/70">{packetBytes(e.raw)} B</span> on air
+                    <span className="text-signal">
+                      {" "}
+                      · {Math.round(e.intentBytes / packetBytes(e.raw))}:1
+                    </span>
+                  </>
+                ) : (
+                  <>{packetBytes(e.raw)} B</>
+                )}
+                {e.airtimeMs ? ` · ${(e.airtimeMs / 1000).toFixed(1)}s air` : null}
               </span>
             </div>
 

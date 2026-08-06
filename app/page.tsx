@@ -17,7 +17,7 @@ import {
 } from "@/lib/protocol";
 import { callsignFor, presetsFor, randomDemoPacket } from "@/lib/stubs";
 import SituationBoard from "@/components/SituationBoard";
-import TransmitLog, { type UiLogEntry } from "@/components/TransmitLog";
+import TransmitLog, { packetBytes, type UiLogEntry } from "@/components/TransmitLog";
 import Waveform from "@/components/Waveform";
 
 type Role = AgentState["role"];
@@ -42,6 +42,7 @@ export default function Page() {
   const [autoReply, setAutoReply] = useState(true);
   const [online, setOnline] = useState(true);
   const [lastSent, setLastSent] = useState<string | null>(null);
+  const [band, setBand] = useState<acoustic.Band>("AUDIBLE");
 
   // The mic callback lives outside React's render cycle — read state through
   // refs so it never sees a stale snapshot.
@@ -82,12 +83,25 @@ export default function Page() {
 
   /** Put a packet on the air and log it. */
   const send = useCallback(
-    async (raw: string, meaning: string, source: "agent" | "tables") => {
+    async (
+      raw: string,
+      meaning: string,
+      source: "agent" | "tables",
+      intentBytes?: number
+    ) => {
       setTransmitting(true);
       try {
         await acoustic.transmit(raw);
         setLastSent(raw);
-        pushLog({ dir: "tx", raw, meaning, at: Date.now(), source });
+        pushLog({
+          dir: "tx",
+          raw,
+          meaning,
+          at: Date.now(),
+          source,
+          intentBytes,
+          airtimeMs: acoustic.lastAirtime(),
+        });
         setSituation((prev) =>
           mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
         );
@@ -186,7 +200,12 @@ export default function Page() {
       }
 
       setIntent("");
-      await send(packet, describeOutgoing(packet), source);
+      await send(
+        packet,
+        describeOutgoing(packet),
+        source,
+        new TextEncoder().encode(text).length
+      );
     },
     [currentState, send, transmitting]
   );
@@ -244,6 +263,11 @@ export default function Page() {
 
   const activeRole: Role = role ?? "field";
   const presets = presetsFor(activeRole);
+
+  // Total traffic that has crossed the room. A judge can read this off the
+  // screen without understanding anything else on it.
+  const bytesCrossed = log.reduce((n, e) => n + packetBytes(e.raw), 0);
+  const airtimeS = log.reduce((n, e) => n + (e.airtimeMs ?? 0), 0) / 1000;
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-4 p-4 sm:p-6">
@@ -355,7 +379,28 @@ export default function Page() {
       </div>
 
       <footer className="mt-auto flex flex-wrap items-center gap-3 pt-4 text-[11px] text-dim">
-        <span>PROTOCOL {acoustic.protocolName()}</span>
+        <span>
+          {log.length} PACKETS · {bytesCrossed} BYTES · {airtimeS.toFixed(1)}s AIRTIME
+        </span>
+        <span className="text-edge">|</span>
+        <span>{acoustic.protocolName()}</span>
+        {/* Both devices must be on the same band or nothing decodes. */}
+        <button
+          onClick={() => {
+            const next = band === "ULTRASOUND" ? "AUDIBLE" : "ULTRASOUND";
+            acoustic.setBand(next);
+            setBand(next);
+            setError(
+              `Band is now ${next}. The other device must switch too — a mismatch decodes nothing.`
+            );
+          }}
+          disabled={transmitting}
+          className={`rounded border px-2 py-1 tracking-widest disabled:opacity-40 ${
+            band === "ULTRASOUND" ? "border-live text-live" : "border-edge"
+          }`}
+        >
+          {band === "ULTRASOUND" ? "◊ INAUDIBLE" : "◊ GO INAUDIBLE"}
+        </button>
         <button
           onClick={() => void handlePacket(randomDemoPacket())}
           className="ml-auto rounded border border-edge px-2 py-1 tracking-widest"
