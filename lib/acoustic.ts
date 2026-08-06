@@ -1,0 +1,247 @@
+// lib/acoustic.ts
+// Lane A owns this. Acoustic modem: text in → sound out → text on the other side.
+//
+// Requires HTTPS (Vercel or localhost) for microphone access.
+// AudioContext stays suspended until a user gesture — call init() from a click.
+
+import { makePacket, type Packet } from "./protocol";
+
+// ggwave ships as a WASM factory with no bundled types
+/* eslint-disable @typescript-eslint/no-explicit-any */
+let ggwave: any = null;
+// CAREFUL: ggwave.init() returns 0 for the first instance on a page, which is
+// falsy. Every check against this must be `=== null`, never a truthiness test —
+// otherwise the first device to start silently never works.
+let instance: number | null = null;
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+let audioCtx: AudioContext | null = null;
+let mediaStream: MediaStream | null = null;
+let processor: ScriptProcessorNode | null = null;
+let analyser: AnalyserNode | null = null;
+let isTransmitting = false;
+
+// Both devices MUST use the same protocol. Hardcode it.
+//
+// Measured on this machine (9-byte packet, synthetic noise, 6 trials):
+//
+//   protocol          airtime   clean   +5%    +15%   +30%
+//   AUDIBLE_NORMAL    1.83s     6/6     6/6    6/6    0/6   ← most robust
+//   AUDIBLE_FAST      1.45s     6/6     6/6    4/6    0/6   ← default
+//   AUDIBLE_FASTEST   1.07s     6/6     6/6    4/6    0/6
+//   ULTRASOUND_FAST   1.45s     6/6     6/6    5/6    0/6
+//
+// If the room is loud, switch to AUDIBLE_NORMAL. It is the single most
+// effective knob you have and it costs 0.4s of airtime.
+const PROTOCOL_KEY = "GGWAVE_PROTOCOL_AUDIBLE_FAST";
+const VOLUME = 15; // 1-100. Higher = more range, more distortion.
+
+// ggwave's own default is 3. 4 is what the reference web client ships —
+// it makes the start-of-transmission marker harder to trigger on noise.
+const SOUND_MARKER_THRESHOLD = 4;
+
+// Mic frames. ggwave buffers internally so this does not have to equal
+// samplesPerFrame (1024) — verified. Larger = fewer callbacks = fewer drops
+// when the main thread is busy rendering.
+const FRAME_SIZE = 4096;
+
+// A single transmission can decode more than once. Swallow repeats.
+const DEDUPE_MS = 4000;
+let lastRaw = "";
+let lastRawAt = 0;
+
+function toFloat32(bytes: Int8Array): Float32Array {
+  const out = new Float32Array(bytes.length / 4);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < out.length; i++) out[i] = view.getFloat32(i * 4, true);
+  return out;
+}
+
+function toInt8(float32: Float32Array): Int8Array {
+  const buf = new ArrayBuffer(float32.length * 4);
+  const view = new DataView(buf);
+  for (let i = 0; i < float32.length; i++) view.setFloat32(i * 4, float32[i], true);
+  return new Int8Array(buf);
+}
+
+// ggwave's emscripten build calls require("fs"), which no browser bundler can
+// resolve — so we don't bundle it. public/ggwave.js is vendored verbatim from
+// node_modules/ggwave (refresh with `npm run vendor:ggwave`) and loaded as a
+// plain script. The WASM is inlined in that file, so this is one request.
+const GGWAVE_SRC = "/ggwave.js";
+
+function loadGgwaveScript(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${GGWAVE_SRC}"]`)) return resolve();
+    const el = document.createElement("script");
+    el.src = GGWAVE_SRC;
+    el.async = true;
+    el.onload = () => resolve();
+    el.onerror = () => reject(new Error("could not load ggwave.js"));
+    document.head.appendChild(el);
+  });
+}
+
+export async function init(): Promise<void> {
+  if (instance !== null) return;
+
+  await loadGgwaveScript();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const factory = (window as any).ggwave_factory;
+  if (!factory) throw new Error("ggwave failed to initialise");
+  ggwave = await factory();
+  ggwave.disableLog?.(); // the WASM build printf()s on every encode
+
+  // Do NOT force a sample rate: iOS picks its own and forcing it fails there.
+  // ggwave resamples against its 48k base using the two rates below, so two
+  // devices running at different rates still understand each other.
+  audioCtx = new AudioContext();
+  await audioCtx.resume(); // must be inside a user gesture
+
+  const params = ggwave.getDefaultParameters();
+  params.sampleRateInp = audioCtx.sampleRate;
+  params.sampleRateOut = audioCtx.sampleRate;
+  params.soundMarkerThreshold = SOUND_MARKER_THRESHOLD;
+  instance = ggwave.init(params);
+}
+
+export function isReady(): boolean {
+  return instance !== null && !!audioCtx;
+}
+
+export function isListening(): boolean {
+  return !!processor;
+}
+
+export function isBusy(): boolean {
+  return isTransmitting;
+}
+
+export function protocolName(): string {
+  return PROTOCOL_KEY.replace("GGWAVE_PROTOCOL_", "");
+}
+
+export async function transmit(text: string): Promise<void> {
+  if (instance === null || !audioCtx) throw new Error("call init() first");
+
+  isTransmitting = true; // gate the mic so we don't decode ourselves
+
+  try {
+    const waveform = ggwave.encode(
+      instance,
+      text,
+      ggwave.ProtocolId[PROTOCOL_KEY],
+      VOLUME
+    );
+
+    const samples = toFloat32(waveform);
+    const buffer = audioCtx.createBuffer(1, samples.length, audioCtx.sampleRate);
+    buffer.getChannelData(0).set(samples);
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(audioCtx.destination);
+
+    await new Promise<void>((resolve) => {
+      src.onended = () => resolve();
+      src.start();
+    });
+
+    // let the room settle before listening again
+    await new Promise((r) => setTimeout(r, 300));
+  } finally {
+    isTransmitting = false;
+  }
+}
+
+export async function listen(onPacket: (p: Packet) => void): Promise<void> {
+  if (instance === null || !audioCtx) throw new Error("call init() first");
+  if (processor) return; // already listening — don't stack a second graph
+
+  mediaStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: false, // these three MUST be off —
+      noiseSuppression: false, // browser audio processing destroys
+      autoGainControl: false, // the tones we're listening for
+    },
+  });
+
+  const source = audioCtx.createMediaStreamSource(mediaStream);
+
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  analyser.smoothingTimeConstant = 0.6;
+  source.connect(analyser);
+
+  // ScriptProcessor is deprecated but works everywhere and is fine tonight.
+  processor = audioCtx.createScriptProcessor(FRAME_SIZE, 1, 1);
+
+  processor.onaudioprocess = (e) => {
+    if (isTransmitting) return;
+
+    let result: Uint8Array | null = null;
+    try {
+      const input = e.inputBuffer.getChannelData(0);
+      result = ggwave.decode(instance, toInt8(input));
+    } catch {
+      return; // a garbled frame is signal loss, not a crash
+    }
+
+    if (!result || result.length === 0) return;
+
+    const raw = new TextDecoder().decode(result).trim();
+    if (!raw) return;
+
+    const now = Date.now();
+    if (raw === lastRaw && now - lastRawAt < DEDUPE_MS) return;
+    lastRaw = raw;
+    lastRawAt = now;
+
+    onPacket(makePacket(raw, now));
+  };
+
+  source.connect(processor);
+  processor.connect(audioCtx.destination); // required for the callback to fire
+}
+
+// 0-1 mic level, for the on-screen visualizer.
+// This is what proves to a judge that something real is happening.
+export function getLevel(): number {
+  if (!analyser) return 0;
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+  const sum = data.reduce((a, b) => a + b, 0);
+  return Math.min(1, sum / data.length / 128);
+}
+
+/** Full spectrum, 0-1 per bin. Lane C draws the bars from this. */
+export function getSpectrum(bins = 48): number[] {
+  if (!analyser) return new Array(bins).fill(0);
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+
+  // ggwave audible lives roughly 1.5–5 kHz — show that band, not 0–24 kHz
+  // of mostly-empty spectrum. Makes the meter move when it should.
+  const nyquist = (audioCtx?.sampleRate ?? 48000) / 2;
+  const lo = Math.floor((1200 / nyquist) * data.length);
+  const hi = Math.ceil((6000 / nyquist) * data.length);
+  const width = Math.max(1, Math.floor((hi - lo) / bins));
+
+  const out: number[] = [];
+  for (let i = 0; i < bins; i++) {
+    let sum = 0;
+    for (let j = 0; j < width; j++) sum += data[lo + i * width + j] ?? 0;
+    out.push(Math.min(1, sum / width / 200));
+  }
+  return out;
+}
+
+export function stop(): void {
+  if (processor) processor.onaudioprocess = null;
+  processor?.disconnect();
+  analyser?.disconnect();
+  mediaStream?.getTracks().forEach((t) => t.stop());
+  processor = null;
+  analyser = null;
+  mediaStream = null;
+}

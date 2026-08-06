@@ -1,0 +1,167 @@
+// lib/reason.ts
+// Server-only. The Anthropic calls behind /api/agent.
+//
+// This is the ENHANCEMENT path. If anything here fails — no key, no network,
+// bad output — the client falls back to the code tables in lib/protocol.ts.
+// Keep it that way.
+
+import Anthropic from "@anthropic-ai/sdk";
+import {
+  MAX_PACKET_CHARS,
+  SEVERITY,
+  STATUS,
+  VERBS,
+  isWellFormed,
+  sanitizePacket,
+  type SituationEntry,
+} from "./protocol";
+
+// Opus 5 at low effort. If latency hurts in the room, drop to
+// "claude-sonnet-5" or "claude-haiku-4-5" — the packet grammar is
+// simple enough that a smaller model holds up fine.
+const MODEL = "claude-opus-5";
+
+let client: Anthropic | null = null;
+function getClient(): Anthropic | null {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
+  client ??= new Anthropic();
+  return client;
+}
+
+const CODEBOOK = `
+PACKET GRAMMAR — 2 to 4 fields joined by "|", uppercase A-Z and 0-9 only.
+Hard ceiling ${MAX_PACKET_CHARS} characters. No JSON, no spaces, no lowercase.
+
+SECTORS: S1..S8
+CASUALTIES: C<number>, e.g. C2 (C0 = none)
+STATUS: ${Object.entries(STATUS)
+  .map(([k, v]) => `${k}=${v}`)
+  .join("; ")}
+SEVERITY: ${Object.entries(SEVERITY)
+  .map(([k, v]) => `${k}=${v}`)
+  .join("; ")}
+VERBS: ${Object.entries(VERBS)
+  .map(([k, v]) => `${k}=${v}`)
+  .join("; ")}
+
+Examples:
+S4|C2|MED    sector 4, 2 casualties, medical needed
+S7|CLR|0     sector 7 clear, no casualties
+S2|FIRE|H    sector 2, fire, high severity
+CMD|S4|GO    command: proceed to sector 4
+REQ|SITREP   request a situation report
+ACK|S4       acknowledged, sector 4
+`.trim();
+
+function situationBlock(situation: SituationEntry[]): string {
+  if (!situation.length) return "(nothing known yet)";
+  return situation
+    .map(
+      (e) =>
+        `${e.sector}: ${e.status}` +
+        (e.severity ? `, ${e.severity} severity` : "") +
+        (e.casualties !== null ? `, ${e.casualties} casualties` : "") +
+        ` [${e.source}]`
+    )
+    .join("\n");
+}
+
+function callOptions(system: string, user: string) {
+  return {
+    model: MODEL,
+    max_tokens: 400,
+    // Small, well-specified task — low effort keeps the round trip short.
+    output_config: { effort: "low" as const },
+    system,
+    messages: [{ role: "user" as const, content: user }],
+  };
+}
+
+function textOf(res: Anthropic.Message): string {
+  return res.content
+    .filter((b): b is Anthropic.TextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("")
+    .trim();
+}
+
+/** situation → packet. Returns null on any failure; caller falls back. */
+export async function reasonCompress(
+  role: string,
+  callsign: string,
+  situation: SituationEntry[],
+  intent: string
+): Promise<string | null> {
+  const api = getClient();
+  if (!api) return null;
+
+  const system = `You are the radio operator for ${callsign}, a ${role} unit in a disaster response with no working network. Your only link is sound, and it moves about 10 bytes per second — so you speak in codes.
+
+${CODEBOOK}
+
+Compress the operator's intent into ONE packet. Output the packet and nothing else: no quotes, no explanation, no code fences.`;
+
+  const user = `What this unit already knows:
+${situationBlock(situation)}
+
+Operator's intent: ${intent}
+
+Packet:`;
+
+  const res = await api.messages.create(callOptions(system, user));
+  const packet = sanitizePacket(textOf(res));
+  return isWellFormed(packet) ? packet : null;
+}
+
+/** packet → meaning + optional reply. Returns null on any failure. */
+export async function reasonExpand(
+  role: string,
+  callsign: string,
+  situation: SituationEntry[],
+  packet: string
+): Promise<{ meaning: string; reply: string | null } | null> {
+  const api = getClient();
+  if (!api) return null;
+
+  const system = `You are the radio operator for ${callsign}, a ${role} unit in a disaster response with no working network. A packet just arrived over the acoustic link.
+
+${CODEBOOK}
+
+Expand it into meaning, then decide whether to answer. Reply rules:
+- Never reply to a packet containing ACK. That loops forever.
+- A command unit tasks field units (CMD|S4|GO). A field unit acknowledges orders and reports.
+- Answer REQ|SITREP with your own most recent status as a packet.
+- If nothing needs saying, reply with null.
+
+Respond with exactly this JSON and nothing else:
+{"meaning": "<one plain-language sentence>", "reply": "<packet or null>"}`;
+
+  const user = `What this unit already knows:
+${situationBlock(situation)}
+
+Packet received: ${packet}
+
+JSON:`;
+
+  const res = await api.messages.create(callOptions(system, user));
+  const raw = textOf(res);
+
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+
+  let parsed: { meaning?: unknown; reply?: unknown };
+  try {
+    parsed = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed.meaning !== "string" || !parsed.meaning.trim()) return null;
+
+  const replyRaw = typeof parsed.reply === "string" ? sanitizePacket(parsed.reply) : "";
+  return {
+    meaning: parsed.meaning.trim(),
+    reply: replyRaw && isWellFormed(replyRaw) ? replyRaw : null,
+  };
+}

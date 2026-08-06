@@ -1,69 +1,353 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+// app/page.tsx
+// Both devices run this same page at the same URL. Nothing coordinates them
+// but sound.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import * as acoustic from "@/lib/acoustic";
+import { compress, describeOutgoing, expand } from "@/lib/agent";
+import {
+  makePacket,
+  mergeSituation,
+  toSituationEntry,
+  type AgentState,
+  type Packet,
+  type SituationEntry,
+} from "@/lib/protocol";
+import { callsignFor, presetsFor, randomDemoPacket } from "@/lib/stubs";
+import SituationBoard from "@/components/SituationBoard";
+import TransmitLog, { type UiLogEntry } from "@/components/TransmitLog";
+import Waveform from "@/components/Waveform";
+
+type Role = AgentState["role"];
+
+// Don't answer the same packet twice, and never machine-gun the channel.
+const REPLY_COOLDOWN_MS = 6000;
+const REPLY_DELAY_MS = 900;
+
+export default function Page() {
+  const [role, setRole] = useState<Role | null>(null);
+  const [started, setStarted] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [booting, setBooting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [situation, setSituation] = useState<SituationEntry[]>([]);
+  const [log, setLog] = useState<UiLogEntry[]>([]);
+  const [intent, setIntent] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [transmitting, setTransmitting] = useState(false);
+  const [pulseAt, setPulseAt] = useState(0);
+  const [autoReply, setAutoReply] = useState(true);
+  const [online, setOnline] = useState(true);
+  const [lastSent, setLastSent] = useState<string | null>(null);
+
+  // The mic callback lives outside React's render cycle — read state through
+  // refs so it never sees a stale snapshot.
+  const roleRef = useRef<Role>("field");
+  const situationRef = useRef<SituationEntry[]>([]);
+  const autoReplyRef = useRef(true);
+  const lastReplyRef = useRef({ raw: "", at: 0 });
+
+  useEffect(() => {
+    situationRef.current = situation;
+  }, [situation]);
+
+  useEffect(() => {
+    autoReplyRef.current = autoReply;
+  }, [autoReply]);
+
+  useEffect(() => {
+    const sync = () => setOnline(navigator.onLine);
+    sync();
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
+
+  useEffect(() => () => acoustic.stop(), []);
+
+  const currentState = useCallback((): AgentState => {
+    const r = roleRef.current;
+    return { role: r, callsign: callsignFor(r), situation: situationRef.current, log: [] };
+  }, []);
+
+  const pushLog = useCallback((entry: UiLogEntry) => {
+    setLog((prev) => [entry, ...prev].slice(0, 40));
+  }, []);
+
+  /** Put a packet on the air and log it. */
+  const send = useCallback(
+    async (raw: string, meaning: string, source: "agent" | "tables") => {
+      setTransmitting(true);
+      try {
+        await acoustic.transmit(raw);
+        setLastSent(raw);
+        pushLog({ dir: "tx", raw, meaning, at: Date.now(), source });
+        setSituation((prev) =>
+          mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
+        );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "transmit failed");
+      } finally {
+        setTransmitting(false);
+      }
+    },
+    [pushLog]
+  );
+
+  /** A packet landed. Expand it, merge it, maybe answer. */
+  const handlePacket = useCallback(
+    async (packet: Packet) => {
+      setPulseAt(Date.now());
+      setBusy("expanding");
+
+      const result = await expand(currentState(), packet);
+
+      pushLog({
+        dir: "rx",
+        raw: packet.raw,
+        meaning: result.meaning,
+        at: packet.receivedAt,
+        source: result.source,
+        confidence: packet.confidence,
+      });
+      setSituation(result.situation);
+      situationRef.current = result.situation;
+      setBusy(null);
+
+      if (!autoReplyRef.current || !result.reply) return;
+
+      const now = Date.now();
+      const { raw: lastRaw, at: lastAt } = lastReplyRef.current;
+      if (result.reply === lastRaw && now - lastAt < REPLY_COOLDOWN_MS) return;
+      lastReplyRef.current = { raw: result.reply, at: now };
+
+      await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
+      await send(result.reply, describeOutgoing(result.reply), result.source);
+    },
+    [currentState, pushLog, send]
+  );
+
+  /** Role select doubles as the user gesture that unlocks audio. */
+  const start = useCallback(
+    async (chosen: Role) => {
+      setBooting(true);
+      setError(null);
+      try {
+        setRole(chosen);
+        roleRef.current = chosen;
+        await acoustic.init();
+
+        // A denied mic must not block the whole device — it can still
+        // transmit, and half a link beats a start screen on stage.
+        try {
+          await acoustic.listen((p) => void handlePacket(p));
+          setListening(true);
+        } catch (micErr) {
+          setError(
+            `Microphone unavailable (${
+              micErr instanceof Error ? micErr.message : "denied"
+            }) — transmit still works. The mic needs HTTPS and permission.`
+          );
+        }
+
+        setStarted(true);
+      } catch (e) {
+        setRole(null);
+        setError(
+          e instanceof Error ? e.message : "could not start audio"
+        );
+      } finally {
+        setBooting(false);
+      }
+    },
+    [handlePacket]
+  );
+
+  const compose = useCallback(
+    async (text: string) => {
+      if (!text.trim() || transmitting) return;
+      setBusy("compressing");
+      const { packet, source } = await compress(currentState(), text);
+      setBusy(null);
+      setIntent("");
+      await send(packet, describeOutgoing(packet), source);
+    },
+    [currentState, send, transmitting]
+  );
+
+  // ------------------------------------------------------------ start screen
+
+  if (!started) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center gap-8 p-6">
+        <div>
+          <h1 className="text-5xl font-bold tracking-[0.3em] text-signal">VYSE</h1>
+          <p className="mt-3 text-sm leading-relaxed text-dim">
+            Coordination that survives the loss of all networks. Two devices,
+            one speaker, one microphone. No wifi. No Bluetooth. No pairing.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+        <div className="space-y-3">
+          <p className="text-[11px] tracking-widest text-dim">SELECT ROLE</p>
+          {(["field", "command"] as const).map((r) => (
+            <button
+              key={r}
+              disabled={booting}
+              onClick={() => void start(r)}
+              className="w-full rounded-lg border border-edge bg-panel p-4 text-left transition hover:border-signal disabled:opacity-50"
+            >
+              <div className="text-lg font-bold text-fg">
+                {r === "field" ? "FIELD UNIT" : "COMMAND"}
+              </div>
+              <div className="text-xs text-dim">
+                {r === "field"
+                  ? "Reports what it sees. Callsign UNIT-2."
+                  : "Tasks the field units. Callsign CMD-1."}
+              </div>
+            </button>
+          ))}
         </div>
+
+        <p className="text-xs leading-relaxed text-dim">
+          {booting
+            ? "Starting audio…"
+            : "Tapping a role starts the microphone and the acoustic link."}
+        </p>
+
+        {error && (
+          <p className="rounded-lg border border-alert/40 bg-alert/10 p-3 text-xs text-alert">
+            {error}
+          </p>
+        )}
       </main>
-    </div>
+    );
+  }
+
+  // ------------------------------------------------------------------ main
+
+  const activeRole: Role = role ?? "field";
+  const presets = presetsFor(activeRole);
+
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-4 p-4 sm:p-6">
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="text-2xl font-bold tracking-[0.3em] text-signal">VYSE</h1>
+        <span className="rounded border border-edge px-2 py-1 text-[11px] tracking-widest text-dim">
+          {callsignFor(activeRole)} · {activeRole.toUpperCase()}
+        </span>
+        <span
+          className={`ml-auto rounded px-2 py-1 text-[11px] font-bold tracking-widest ${
+            online
+              ? "border border-edge text-dim"
+              : "border border-live/50 bg-live/10 text-live"
+          }`}
+        >
+          {online
+            ? "NETWORK UP · ACOUSTIC LINK ACTIVE"
+            : "NO NETWORK · ACOUSTIC LINK ACTIVE"}
+        </span>
+      </header>
+
+      <Waveform
+        getSpectrum={acoustic.getSpectrum}
+        getLevel={acoustic.getLevel}
+        pulseAt={pulseAt}
+        transmitting={transmitting}
+        active={listening}
+      />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* ------------------------------------------------------- compose */}
+        <section className="space-y-3">
+          <h2 className="text-[11px] tracking-widest text-dim">TRANSMIT</h2>
+
+          <div className="flex gap-2">
+            <input
+              value={intent}
+              onChange={(e) => setIntent(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void compose(intent);
+              }}
+              placeholder="Describe the situation…"
+              className="min-w-0 flex-1 rounded-lg border border-edge bg-panel px-3 py-3 text-sm outline-none placeholder:text-dim focus:border-signal"
+            />
+            <button
+              onClick={() => void compose(intent)}
+              disabled={transmitting || !intent.trim()}
+              className="rounded-lg border border-signal bg-signal/15 px-4 py-3 text-sm font-bold tracking-widest text-signal transition disabled:opacity-40"
+            >
+              SEND
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {presets.map((p) => (
+              <button
+                key={p}
+                onClick={() => void compose(p)}
+                disabled={transmitting}
+                className="rounded-full border border-edge bg-panel px-3 py-2 text-xs text-fg/80 transition hover:border-signal disabled:opacity-40"
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-dim">
+            <button
+              onClick={() => setAutoReply((v) => !v)}
+              className="rounded border border-edge px-2 py-1 tracking-widest"
+            >
+              AUTO-REPLY{" "}
+              <span className={autoReply ? "text-live" : "text-dim"}>
+                {autoReply ? "ON" : "OFF"}
+              </span>
+            </button>
+            <button
+              onClick={() =>
+                lastSent && void send(lastSent, describeOutgoing(lastSent), "tables")
+              }
+              disabled={!lastSent || transmitting}
+              className="rounded border border-edge px-2 py-1 tracking-widest disabled:opacity-40"
+            >
+              RESEND LAST
+            </button>
+            {busy && <span className="text-signal">{busy}…</span>}
+          </div>
+
+          <h2 className="pt-2 text-[11px] tracking-widest text-dim">SITUATION</h2>
+          <SituationBoard situation={situation} />
+        </section>
+
+        {/* ----------------------------------------------------------- log */}
+        <section className="space-y-3">
+          <h2 className="text-[11px] tracking-widest text-dim">TRAFFIC</h2>
+          <TransmitLog entries={log} />
+        </section>
+      </div>
+
+      <footer className="mt-auto flex flex-wrap items-center gap-3 pt-4 text-[11px] text-dim">
+        <span>PROTOCOL {acoustic.protocolName()}</span>
+        <button
+          onClick={() => void handlePacket(randomDemoPacket())}
+          className="ml-auto rounded border border-edge px-2 py-1 tracking-widest"
+        >
+          SIMULATE RX (dev)
+        </button>
+      </footer>
+
+      {error && (
+        <p className="rounded-lg border border-alert/40 bg-alert/10 p-3 text-xs text-alert">
+          {error}
+        </p>
+      )}
+    </main>
   );
 }

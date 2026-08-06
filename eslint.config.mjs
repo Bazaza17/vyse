@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored verbatim from node_modules/ggwave — not ours to lint.
+    "public/ggwave.js",
   ]),
 ]);
 

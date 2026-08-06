@@ -1,0 +1,57 @@
+# VYSE — AI Rules
+
+Coordination that survives the loss of all networks. Two devices talk to
+each other over sound — no wifi, no Bluetooth, no pairing. An AI agent on
+each device compresses situational meaning into a tiny packet, transmits
+it as audio tones, and the receiving agent expands it back into meaning
+and decides what to do.
+
+Built at Cursor Miami: Ship Night. 3 builders. Hard cutoff 9:30 PM.
+
+## Prime directive
+
+Judges see three minutes of live product. The moment is: both devices in
+airplane mode, visibly, still coordinating.
+
+Resolve every decision against "does this improve those three minutes?"
+Off the demo path, hardcode or skip it — and say when you're doing that.
+
+## Read first
+
+ARCHITECTURE.md and CONTRACTS.md. `lib/protocol.ts` is shared by all
+three builders — never change it unprompted, flag loudly when asked to.
+
+## The constraint that shapes everything
+
+Acoustic bandwidth is ~8-16 bytes/sec. Packets must be under 24
+characters, uppercase alphanumeric and `|` only. No JSON over the air,
+ever. The agent compresses and expands — that's the architecture, not an
+optimization.
+
+## Hard rules
+
+- **No network dependency on the demo path.** The Anthropic call is an
+  enhancement; the code-table lookup in `lib/protocol.ts` is the base
+  path. Every agent function needs a working non-AI fallback.
+- **Public URL, no login.** Never add auth.
+- **Microphone requires HTTPS** and a user gesture to start AudioContext.
+- **Never enable echoCancellation, noiseSuppression, or autoGainControl**
+  on the mic — browser audio processing destroys the tones.
+- **Gate the mic while transmitting** so a device doesn't decode itself.
+- Garbled packets are normal in this medium. Degrade gracefully, never
+  throw. A dropped packet is signal loss, not an error.
+
+## Code style
+
+- TypeScript, Tailwind, no separate CSS
+- No new dependencies without saying why
+- Route handlers thin, logic in /lib
+
+## When responding
+
+- Push back on scope. If it won't fit the clock, say so and point at the
+  degradation order in BUILD_PLAN.md.
+- Vertical slices over layers. Working end-to-end beats polished halves.
+- Don't refactor unprompted. No tests unless asked.
+- Flag anything touching lib/protocol.ts — two others are building
+  against it right now.
