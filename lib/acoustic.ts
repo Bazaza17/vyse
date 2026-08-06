@@ -19,6 +19,12 @@ let audioCtx: AudioContext | null = null;
 let mediaStream: MediaStream | null = null;
 let processor: ScriptProcessorNode | null = null;
 let analyser: AnalyserNode | null = null;
+// MUST be held at module scope. A MediaStreamAudioSourceNode that nothing
+// references gets garbage collected, and Chrome tears down the mic graph with
+// it — no error, no warning, the meter just goes flat and nothing ever
+// decodes. Keeping it in a local inside listen() is the bug that looks
+// exactly like "the acoustic link doesn't receive".
+let sourceNode: MediaStreamAudioSourceNode | null = null;
 let isTransmitting = false;
 
 // Both devices MUST use the same protocol. Hardcode it.
@@ -121,10 +127,10 @@ export function protocolName(): string {
   return PROTOCOL_KEY.replace("GGWAVE_PROTOCOL_", "");
 }
 
-export async function transmit(text: string): Promise<void> {
+async function play(text: string, gateMic: boolean): Promise<void> {
   if (instance === null || !audioCtx) throw new Error("call init() first");
 
-  isTransmitting = true; // gate the mic so we don't decode ourselves
+  if (gateMic) isTransmitting = true; // so we don't decode ourselves
 
   try {
     const waveform = ggwave.encode(
@@ -142,16 +148,45 @@ export async function transmit(text: string): Promise<void> {
     src.buffer = buffer;
     src.connect(audioCtx.destination);
 
+    const durationMs = (samples.length / audioCtx.sampleRate) * 1000;
+
     await new Promise<void>((resolve) => {
-      src.onended = () => resolve();
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      src.onended = finish;
+      // Watchdog. If the context stalls, onended never fires, this promise
+      // never resolves, and the mic gate below stays shut for the rest of the
+      // session — the device would stop receiving with nothing on screen to
+      // explain why. Never let playback hang the receiver.
+      setTimeout(finish, durationMs + 1500);
       src.start();
     });
 
     // let the room settle before listening again
-    await new Promise((r) => setTimeout(r, 300));
+    if (gateMic) await new Promise((r) => setTimeout(r, 300));
   } finally {
-    isTransmitting = false;
+    if (gateMic) isTransmitting = false;
   }
+}
+
+export function transmit(text: string): Promise<void> {
+  return play(text, true);
+}
+
+/**
+ * Diagnostic, not part of the demo path: play a packet WITHOUT gating the mic,
+ * so this device should hear itself through its own speaker.
+ *
+ * If a packet lands, the whole chain works and any failure between two devices
+ * is volume, distance, or room noise. If nothing lands, the fault is local —
+ * mic permission, a dead audio graph, or the wrong protocol.
+ */
+export function selfTest(text = "S4|C2|MED"): Promise<void> {
+  return play(text, false);
 }
 
 export async function listen(onPacket: (p: Packet) => void): Promise<void> {
@@ -166,12 +201,15 @@ export async function listen(onPacket: (p: Packet) => void): Promise<void> {
     },
   });
 
-  const source = audioCtx.createMediaStreamSource(mediaStream);
+  // Chrome can suspend the context again after a permission prompt.
+  if (audioCtx.state !== "running") await audioCtx.resume();
+
+  sourceNode = audioCtx.createMediaStreamSource(mediaStream);
 
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 512;
   analyser.smoothingTimeConstant = 0.6;
-  source.connect(analyser);
+  sourceNode.connect(analyser);
 
   // ScriptProcessor is deprecated but works everywhere and is fine tonight.
   processor = audioCtx.createScriptProcessor(FRAME_SIZE, 1, 1);
@@ -200,7 +238,7 @@ export async function listen(onPacket: (p: Packet) => void): Promise<void> {
     onPacket(makePacket(raw, now));
   };
 
-  source.connect(processor);
+  sourceNode.connect(processor);
   processor.connect(audioCtx.destination); // required for the callback to fire
 }
 
@@ -240,8 +278,10 @@ export function stop(): void {
   if (processor) processor.onaudioprocess = null;
   processor?.disconnect();
   analyser?.disconnect();
+  sourceNode?.disconnect();
   mediaStream?.getTracks().forEach((t) => t.stop());
   processor = null;
   analyser = null;
+  sourceNode = null;
   mediaStream = null;
 }

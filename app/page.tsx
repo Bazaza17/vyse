@@ -362,6 +362,22 @@ export default function Page() {
         >
           SIMULATE RX (dev)
         </button>
+        <button
+          onClick={() => {
+            // Plays a packet without gating the mic — this device should hear
+            // itself. Isolates "my code is broken" from "the room is loud".
+            setError(null);
+            setTransmitting(true);
+            void acoustic
+              .selfTest()
+              .catch((e) => setError(e instanceof Error ? e.message : "self-test failed"))
+              .finally(() => setTransmitting(false));
+          }}
+          disabled={!listening || transmitting}
+          className="rounded border border-edge px-2 py-1 tracking-widest disabled:opacity-40"
+        >
+          SELF-TEST LOOPBACK
+        </button>
       </footer>
     </main>
   );
