@@ -61,11 +61,12 @@ async function ask<T>(body: unknown): Promise<T | null> {
 
 // ------------------------------------------------------- compress (tables)
 
-// Order matters — first match wins. Note "casualt" is deliberately NOT a MED
-// trigger: "no casualties" would then read as "medical assistance required",
-// which is the opposite of what the operator said. Counts are parsed separately.
+// Order matters — first match wins. These run against text with negated
+// casualty phrases scrubbed out, so "no casualties" can't trip the MED
+// trigger and invert the operator's meaning, while "casualties in sector 2"
+// still does.
 const STATUS_KEYWORDS: [RegExp, StatusCode][] = [
-  [/\b(medic|injur|wound|hurt|bleed|triage|ems|ambulance)/i, "MED"],
+  [/\b(medic|injur|wound|hurt|bleed|triage|ems|ambulance|casualt|help|assist)/i, "MED"],
   [/\b(fire|burn|smoke|flame)/i, "FIRE"],
   [/\b(trap|pinned|buried|stuck|collapse|under\s+(the\s+)?rubble)/i, "TRAP"],
   [/\b(evac|evacuat|moving\s+out|relocat)/i, "EVAC"],
@@ -74,17 +75,37 @@ const STATUS_KEYWORDS: [RegExp, StatusCode][] = [
   [/\b(clear|cleared|secure|all\s+good|nothing|empty|no\s+one)/i, "CLR"],
 ];
 
+const WORD_NUM: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+  seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
+
+/** Operators say "sector 4", "sec 4", "zone four", "s4", "area 7". Take them all. */
 function sectorFrom(text: string): string | null {
-  const m = text.match(/\bs(?:ector)?\s*([1-8])\b/i);
-  return m ? `S${m[1]}` : null;
+  const digit = text.match(/\b(?:s|sec|sector|zone|area|grid)\s*[-#]?\s*([1-8])\b/i);
+  if (digit) return `S${digit[1]}`;
+
+  const word = text.match(
+    /\b(?:s|sec|sector|zone|area|grid)\s+(one|two|three|four|five|six|seven|eight)\b/i
+  );
+  if (word) return `S${WORD_NUM[word[1].toLowerCase()]}`;
+  return null;
 }
 
+const NEGATED_CASUALTIES = /\b(?:no|zero|none|not?\s+any)\s+(?:casualt\w*|injur\w*|victim\w*|wounded|hurt)/i;
+
 function casualtiesFrom(text: string): number | null {
-  const m =
-    text.match(/\b(\d{1,3})\s*(?:casualt|injur|victim|wounded|down|people|persons?)/i) ??
-    text.match(/\bc(\d{1,3})\b/i);
-  if (m) return Math.min(999, Number(m[1]));
-  if (/\bno\s+(casualt|injur|victim)/i.test(text)) return 0;
+  if (NEGATED_CASUALTIES.test(text)) return 0;
+
+  const noun = "(?:casualt\\w*|injur\\w*|victim\\w*|wounded|down|people|persons?|civilians?)";
+  const digits = text.match(new RegExp(`\\b(\\d{1,3})\\s*${noun}`, "i"));
+  if (digits) return Math.min(999, Number(digits[1]));
+
+  const words = text.match(new RegExp(`\\b(${Object.keys(WORD_NUM).join("|")})\\s*${noun}`, "i"));
+  if (words) return WORD_NUM[words[1].toLowerCase()];
+
+  const explicit = text.match(/\bc(\d{1,3})\b/i);
+  if (explicit) return Math.min(999, Number(explicit[1]));
   return null;
 }
 
@@ -128,16 +149,25 @@ export function fallbackCompress(state: AgentState, intent: string): string | nu
     return buildPacket(["CMD", sector, "GO"]);
   }
 
-  const status = STATUS_KEYWORDS.find(([re]) => re.test(text))?.[1] ?? null;
+  const scrubbed = text.replace(NEGATED_CASUALTIES, " ");
+  const status = STATUS_KEYWORDS.find(([re]) => re.test(scrubbed))?.[1] ?? null;
   const casualties = casualtiesFrom(text);
   const severity = severityFrom(text);
 
-  // A report is only meaningful with a location. "three injured somewhere" is
-  // not a packet — it's a question for the operator.
-  if (!sector) return null;
+  // A report needs a location. If the operator didn't name one, carry over the
+  // sector they last reported on — same as saying "same location" on a radio.
+  // Only guess when there's something to report; a bare unrecognised phrase
+  // still fails loudly rather than inventing a packet.
+  const carried =
+    sector ??
+    (status || casualties !== null
+      ? ([...state.situation].sort((a, b) => b.at - a.at)[0]?.sector ?? null)
+      : null);
+
+  if (!carried) return null;
 
   const packet = buildPacket([
-    sector,
+    carried,
     casualties !== null ? `C${casualties}` : null,
     status,
     severity,
