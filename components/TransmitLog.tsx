@@ -19,6 +19,10 @@ export type UiLogEntry = LogEntry & {
   tries?: number;
   /** Carried for someone else, or heard back off a relay. */
   relay?: boolean;
+  /** 'hit' = sent/received as a short code. 'learned' = a new entry exists. */
+  codebook?: "hit" | "learned";
+  /** Size of the full body this alias stands in for. */
+  wasBytes?: number;
 };
 
 const ACK_LABEL: Record<string, { text: string; cls: string }> = {
@@ -68,6 +72,10 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
                 <span className="text-alert">PARTIAL</span>
               )}
               {e.relay && <span className="text-signal">⇄ MESH</span>}
+              {e.codebook === "hit" && <span className="text-live">⌘ CODEBOOK</span>}
+              {e.codebook === "learned" && (
+                <span className="text-live">⌘ CODE AGREED</span>
+              )}
               {e.ack && (
                 <span className={ACK_LABEL[e.ack].cls}>
                   {ACK_LABEL[e.ack].text}
@@ -92,7 +100,19 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
               {/* The codec, stated in numbers. This is the whole thesis:
                   a paragraph of intent became nine bytes of sound. */}
               <span className="text-xs text-dim">
-                {e.intentBytes ? (
+                {e.wasBytes ? (
+                  <>
+                    <span className="text-fg/70">{e.wasBytes} B</span> body →{" "}
+                    <span className="text-fg/70">{packetBytes(e.raw)} B</span> by code
+                    {/* Bytes, explicitly — ggwave quantises payloads into
+                        blocks, so 2.3x the bytes is only ~18% the airtime.
+                        Never let this read as a speed claim. */}
+                    <span className="text-live">
+                      {" "}
+                      · {(e.wasBytes / packetBytes(e.raw)).toFixed(1)}× fewer bytes
+                    </span>
+                  </>
+                ) : e.intentBytes ? (
                   <>
                     <span className="text-fg/70">{e.intentBytes} B</span> intent →{" "}
                     <span className="text-fg/70">{packetBytes(e.raw)} B</span> on air

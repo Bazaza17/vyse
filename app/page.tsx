@@ -18,6 +18,7 @@ import {
   type Packet,
   type SituationEntry,
 } from "@/lib/protocol";
+import * as codebook from "@/lib/codebook";
 import { callsignFor, presetsFor, randomDemoPacket } from "@/lib/stubs";
 import SituationBoard from "@/components/SituationBoard";
 import TransmitLog, { packetBytes, type UiLogEntry } from "@/components/TransmitLog";
@@ -67,6 +68,7 @@ export default function Page() {
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [band, setBand] = useState<acoustic.Band>("AUDIBLE");
   const [mesh, setMesh] = useState(false);
+  const [codebookSize, setCodebookSize] = useState(0);
   const meshRef = useRef(false);
   const seenRef = useRef(new Map<string, number>());
 
@@ -182,7 +184,12 @@ export default function Page() {
         if (p.sector !== inbound.sector) continue;
         clearTimeout(p.timer);
         pendingRef.current.delete(id);
-        patchLog(id, { ack: "acked" });
+        // The ACK is the proof the far side holds this body. Only now is it
+        // safe to refer to it by code — that is the whole safety argument for
+        // the codebook, and it costs no extra round trip.
+        const learned = codebook.learn(withoutHops(p.raw));
+        patchLog(id, { ack: "acked", codebook: learned ? "learned" : undefined });
+        if (learned) setCodebookSize(codebook.size());
       }
     },
     [patchLog]
@@ -198,17 +205,25 @@ export default function Page() {
     ) => {
       setTransmitting(true);
       const id = nextId();
+
+      // If the far side has provably learned this body, refer to it by code
+      // instead of spending airtime saying it again.
+      const shorthand = codebook.knows(raw);
+      const body = shorthand ? codebook.aliasFor(raw) : raw;
+
       // In mesh mode every originated packet carries one hop of TTL, so a
       // neighbour can carry it past the sender's earshot.
-      const onAir = meshRef.current ? setHops(raw, DEFAULT_HOPS) : raw;
+      const onAir = meshRef.current ? setHops(body, DEFAULT_HOPS) : body;
       try {
         await acoustic.transmit(onAir);
         setLastSent(onAir);
+        // Remember both forms — an echo can come back as either.
         seenRef.current.set(withoutHops(onAir), Date.now());
+        seenRef.current.set(raw, Date.now());
 
-        // Only reports need acknowledging. ACKs are terminal by definition,
-        // and acking an ack is how you fill a room with tones forever.
-        const parsed = parsePacket(makePacket(onAir));
+        // Semantics always come from the full body, never the alias: an
+        // aliased report still needs its sector acknowledged.
+        const parsed = parsePacket(makePacket(raw));
         const wantsAck = !parsed.verbs.includes("ACK") && !!parsed.sector;
 
         pushLog({
@@ -222,9 +237,13 @@ export default function Page() {
           airtimeMs: acoustic.lastAirtime(),
           ack: wantsAck ? "pending" : undefined,
           tries: wantsAck ? 1 : undefined,
+          codebook: shorthand ? "hit" : undefined,
+          wasBytes: shorthand ? packetBytes(raw) : undefined,
         });
 
-        if (wantsAck && parsed.sector) armAckRef.current(id, onAir, parsed.sector, 1);
+        // Retransmits must repeat the body, not the alias — if the alias were
+        // the thing that got lost, resending it changes nothing.
+        if (wantsAck && parsed.sector) armAckRef.current(id, raw, parsed.sector, 1);
         setSituation((prev) =>
           mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
         );
@@ -239,8 +258,17 @@ export default function Page() {
 
   /** A packet landed. Expand it, merge it, maybe answer. */
   const handlePacket = useCallback(
-    async (packet: Packet) => {
+    async (raw: Packet) => {
       setPulseAt(Date.now());
+
+      // An alias only means something if this device learned the body. If it
+      // did, everything downstream works on the expanded packet; if it didn't,
+      // the packet degrades like any other unrecognised code.
+      const aliasBody = codebook.isAlias(withoutHops(raw.raw))
+        ? codebook.resolve(withoutHops(raw.raw))
+        : null;
+      const packet = aliasBody ? makePacket(aliasBody, raw.receivedAt) : raw;
+
       resolveAcks(packet);
 
       const now = Date.now();
@@ -268,14 +296,19 @@ export default function Page() {
       setBusy("expanding");
       const result = await expand(currentState(), packet);
 
+      // Heard the body in full — now this device can recognise its code too.
+      if (!aliasBody && codebook.learn(base)) setCodebookSize(codebook.size());
+
       pushLog({
         id: nextId(),
         dir: "rx",
-        raw: packet.raw,
-        meaning: result.meaning,
+        raw: aliasBody ? withoutHops(raw.raw) : packet.raw,
+        meaning: aliasBody ? `${result.meaning} (expanded from codebook)` : result.meaning,
         at: packet.receivedAt,
         source: result.source,
         confidence: packet.confidence,
+        codebook: aliasBody ? "hit" : undefined,
+        wasBytes: aliasBody ? packetBytes(aliasBody) : undefined,
       });
       setSituation(result.situation);
       situationRef.current = result.situation;
@@ -283,7 +316,7 @@ export default function Page() {
 
       // Carry it one hop further. The transmit queue keeps this from
       // colliding with the auto-reply below.
-      const hops = parsePacket(packet).hops;
+      const hops = parsePacket(raw).hops;
       if (meshRef.current && hops && hops > 0) {
         const forwarded = setHops(base, hops - 1);
         seenRef.current.set(base, Date.now());
@@ -559,6 +592,9 @@ export default function Page() {
         <span>
           {log.length} PACKETS · {bytesCrossed} BYTES · {airtimeS.toFixed(1)}s AIRTIME
         </span>
+        {codebookSize > 0 && (
+          <span className="text-live">⌘ CODEBOOK {codebookSize}</span>
+        )}
         <span className="text-edge">|</span>
         <span>{acoustic.protocolName()}</span>
         {/* Both devices must be on the same band or nothing decodes. */}
