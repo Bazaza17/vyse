@@ -20,6 +20,7 @@ import {
 } from "@/lib/protocol";
 import * as codebook from "@/lib/codebook";
 import { callsignFor, presetsFor, randomDemoPacket } from "@/lib/stubs";
+import SectorGrid from "@/components/SectorGrid";
 import SituationBoard from "@/components/SituationBoard";
 import TransmitLog, { packetBytes, type UiLogEntry } from "@/components/TransmitLog";
 import Waveform from "@/components/Waveform";
@@ -69,6 +70,7 @@ export default function Page() {
   const [band, setBand] = useState<acoustic.Band>("AUDIBLE");
   const [mesh, setMesh] = useState(false);
   const [codebookSize, setCodebookSize] = useState(0);
+  const [flashSector, setFlashSector] = useState<string | null>(null);
   const meshRef = useRef(false);
   const seenRef = useRef(new Map<string, number>());
 
@@ -313,6 +315,12 @@ export default function Page() {
       setSituation(result.situation);
       situationRef.current = result.situation;
       setBusy(null);
+
+      const litUp = parsePacket(packet).sector;
+      if (litUp) {
+        setFlashSector(litUp);
+        setTimeout(() => setFlashSector((s) => (s === litUp ? null : s)), 2500);
+      }
 
       // Carry it one hop further. The transmit queue keeps this from
       // colliding with the auto-reply below.
@@ -577,8 +585,16 @@ export default function Page() {
             {busy && <span className="text-signal">{busy}…</span>}
           </div>
 
-          <h2 className="pt-2 text-[11px] tracking-widest text-dim">SITUATION</h2>
-          <SituationBoard situation={situation} />
+          <h2 className="pt-2 text-[11px] tracking-widest text-dim">
+            SITUATION · {situation.length}/8 SECTORS KNOWN
+          </h2>
+          <SectorGrid situation={situation} flashSector={flashSector} />
+          <details className="text-xs text-dim">
+            <summary className="cursor-pointer tracking-widest">DETAIL</summary>
+            <div className="pt-2">
+              <SituationBoard situation={situation} />
+            </div>
+          </details>
         </section>
 
         {/* ----------------------------------------------------------- log */}

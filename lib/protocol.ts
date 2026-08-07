@@ -237,9 +237,14 @@ export function toSituationEntry(
   const p = parsePacket(packet);
   if (!p.sector) return null;
 
+  // A directive or an acknowledgement is not a situation. "Proceed to sector
+  // 2" says nothing about what is happening in sector 2, and writing it onto
+  // the board overwrites something that did.
+  if (!p.status && p.casualties === null) return null;
+
   return {
     sector: p.sector,
-    status: p.status ? STATUS[p.status] : describePacket(packet),
+    status: p.status ? STATUS[p.status] : "casualties reported",
     severity: p.severity ? SEVERITY[p.severity] : null,
     casualties: p.casualties,
     source,

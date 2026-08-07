@@ -1,0 +1,82 @@
+"use client";
+
+// components/SectorGrid.tsx
+// The situation board, made legible from the back of a room.
+//
+// A table of text is unreadable on stage. Eight cells that light up — the same
+// eight cells, on both devices, at the same moment — is the only way an
+// audience actually sees a world model crossing the air.
+
+import { SECTORS, STATUS, type SituationEntry } from "@/lib/protocol";
+
+/** Expanded status text back to the tone it should be drawn in. */
+const TONE: Record<string, { cell: string; text: string }> = {
+  [STATUS.CLR]: { cell: "border-live/50 bg-live/10", text: "text-live" },
+  [STATUS.MED]: { cell: "border-signal/60 bg-signal/15", text: "text-signal" },
+  [STATUS.FIRE]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
+  [STATUS.TRAP]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
+  [STATUS.EVAC]: { cell: "border-signal/60 bg-signal/15", text: "text-signal" },
+  [STATUS.BLK]: { cell: "border-edge bg-panel", text: "text-dim" },
+  [STATUS.HAZ]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
+};
+
+/** Shortest honest label that fits a cell. */
+function shortStatus(status: string): string {
+  const hit = (Object.entries(STATUS) as [string, string][]).find(([, v]) => v === status);
+  if (hit) return hit[0];
+  return status.length > 10 ? `${status.slice(0, 9)}…` : status;
+}
+
+export default function SectorGrid({
+  situation,
+  flashSector,
+}: {
+  situation: SituationEntry[];
+  flashSector?: string | null;
+}) {
+  const bySector = new Map(situation.map((e) => [e.sector, e]));
+
+  return (
+    <div className="grid grid-cols-4 gap-2">
+      {SECTORS.map((s) => {
+        const e = bySector.get(s);
+        const tone = e ? (TONE[e.status] ?? { cell: "border-edge bg-panel", text: "text-fg" }) : null;
+        const viaSound = e?.source === "acoustic";
+        const flashing = flashSector === s;
+
+        return (
+          <div
+            key={s}
+            className={`relative rounded-lg border p-2 transition-colors duration-500 ${
+              e ? tone!.cell : "border-dashed border-edge/60"
+            } ${flashing ? "ring-2 ring-live" : ""}`}
+          >
+            <div className="flex items-baseline justify-between">
+              <span className={`text-lg font-bold ${e ? tone!.text : "text-dim/50"}`}>{s}</span>
+              {e?.casualties ? (
+                <span className="text-xs text-fg/70">
+                  {e.casualties}
+                  <span className="text-dim">cas</span>
+                </span>
+              ) : null}
+            </div>
+
+            <div className={`mt-1 text-[11px] tracking-wide ${e ? tone!.text : "text-dim/40"}`}>
+              {e ? shortStatus(e.status) : "NO DATA"}
+            </div>
+
+            {e && (
+              <div className="mt-1 flex items-center gap-1 text-[9px] tracking-widest">
+                {/* The whole point: this cell was learned over sound. */}
+                <span className={viaSound ? "text-live" : "text-dim"}>
+                  {viaSound ? "◂ SOUND" : "LOCAL"}
+                </span>
+                {e.severity === "high" && <span className="text-alert">HIGH</span>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
