@@ -51,7 +51,24 @@ export const BANDS = {
 export type Band = keyof typeof BANDS;
 
 let band: Band = "AUDIBLE";
-const VOLUME = 15; // 1-100. Higher = more range, more distortion.
+
+// ggwave's own 1-100 scale. This no longer sets the output level — the
+// waveform is peak-normalised below — but it keeps the synthesis working in a
+// sane part of its range before we scale it.
+const VOLUME = 50;
+
+// Target peak amplitude for playback, 0-1.
+//
+// Measured on a 9-byte packet: ggwave at volume 15 peaks at 0.146, which is
+// -16.7 dB below full scale — we were throwing away 85% of the speaker before
+// the sound ever left the laptop. Normalising every packet to a fixed peak is
+// better than raising the volume constant: it's ~6x louder, it's the same
+// loudness whatever the payload, and it can't clip.
+//
+// 0.92 rather than 1.0 leaves headroom so the OS mixer or a speaker's own
+// gain can't push it into clipping — a clipped FSK tone grows harmonics and
+// decodes worse, so past this point louder is actively counterproductive.
+const PEAK_TARGET = 0.92;
 
 /** Airtime of the last packet played, for the on-screen codec readout. */
 let lastAirtimeMs = 0;
@@ -183,6 +200,20 @@ async function playNow(text: string, gateMic: boolean): Promise<void> {
     );
 
     const samples = toFloat32(waveform);
+
+    // Scale to the loudest level that can't clip. Peak, not RMS: this is a
+    // multi-tone signal with a high crest factor, so the peak is what limits
+    // us, and squashing the crest with a limiter would add harmonics the
+    // decoder has to fight.
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const a = Math.abs(samples[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak > 0) {
+      const gain = PEAK_TARGET / peak;
+      for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+    }
     const buffer = audioCtx.createBuffer(1, samples.length, audioCtx.sampleRate);
     buffer.getChannelData(0).set(samples);
 
