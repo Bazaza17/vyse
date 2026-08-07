@@ -32,7 +32,7 @@ const CODEBOOK = `
 PACKET GRAMMAR — 2 to 4 fields joined by "|", uppercase A-Z and 0-9 only.
 Hard ceiling ${MAX_PACKET_CHARS} characters. No JSON, no spaces, no lowercase.
 
-SECTORS: S1..S8
+SECTORS (compass): N, NE, E, SE, S, SW, W, NW
 CASUALTIES: C<number>, e.g. C2 (C0 = none)
 STATUS: ${Object.entries(STATUS)
   .map(([k, v]) => `${k}=${v}`)
@@ -45,12 +45,12 @@ VERBS: ${Object.entries(VERBS)
   .join("; ")}
 
 Examples:
-S4|C2|MED    sector 4, 2 casualties, medical needed
-S7|CLR|0     sector 7 clear, no casualties
-S2|FIRE|H    sector 2, fire, high severity
-CMD|S4|GO    command: proceed to sector 4
+N|C2|MED     north sector, 2 casualties, medical needed
+E|CLR|0      east sector clear, no casualties
+SW|FIRE|H    southwest sector, fire, high severity
+CMD|NE|GO    command: proceed to the northeast
 REQ|SITREP   request a situation report
-ACK|S4       acknowledged, sector 4
+ACK|W        acknowledged, west sector
 `.trim();
 
 function situationBlock(situation: SituationEntry[]): string {

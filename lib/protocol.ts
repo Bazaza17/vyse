@@ -4,7 +4,24 @@
 
 export const MAX_PACKET_CHARS = 24;
 
-export const SECTORS = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"] as const;
+// Compass points, not "S1..S8". Numbered sectors are invented jargon: nobody
+// hearing "sector 4" knows where that is without a legend, and on stage it
+// reads as made up. Everyone already knows where north is. Same eight values,
+// same byte budget, no explanation required.
+export const SECTORS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
+
+export const SECTOR_LABEL: Record<string, string> = {
+  N: "north",
+  NE: "northeast",
+  E: "east",
+  SE: "southeast",
+  S: "south",
+  SW: "southwest",
+  W: "west",
+  NW: "northwest",
+};
+
+const SECTOR_RE = /^(?:N|NE|E|SE|S|SW|W|NW)$/;
 
 export const STATUS = {
   CLR: "clear, no further action needed",
@@ -157,7 +174,7 @@ export function parsePacket(packet: Packet): ParsedPacket {
 
     if (HOP_FIELD.test(f)) {
       out.hops ??= Number(f.slice(1));
-    } else if (/^S[1-8]$/.test(f)) {
+    } else if (SECTOR_RE.test(f)) {
       out.sector ??= f;
     } else if (f in STATUS) {
       out.status ??= f as StatusCode;
@@ -168,7 +185,7 @@ export function parsePacket(packet: Packet): ParsedPacket {
     } else if (/^C\d{1,3}$/.test(f)) {
       out.casualties ??= Number(f.slice(1));
     } else if (/^\d{1,3}$/.test(f)) {
-      // bare number after a status — read it as a casualty count ("S7|CLR|0")
+      // bare number after a status — read it as a casualty count ("W|CLR|0")
       out.casualties ??= Number(f);
     } else {
       out.unknown.push(f);
@@ -186,7 +203,7 @@ export function describePacket(packet: Packet): string {
   const p = parsePacket(packet);
   const parts: string[] = [];
 
-  const where = p.sector ? `Sector ${p.sector.slice(1)}` : null;
+  const where = p.sector ? `${SECTOR_LABEL[p.sector]} sector` : null;
 
   if (p.verbs.includes("REQ")) {
     parts.push(
@@ -204,7 +221,7 @@ export function describePacket(packet: Packet): string {
   } else if (p.verbs.includes("SITREP")) {
     parts.push(`Situation report${where ? ` for ${where.toLowerCase()}` : ""}`);
   } else if (where) {
-    parts.push(where);
+    parts.push(where[0].toUpperCase() + where.slice(1));
   }
 
   if (p.status) {

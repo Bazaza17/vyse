@@ -20,9 +20,9 @@ So we don't transmit meaning. We transmit a **code**, and the receiving agent
 expands it.
 
 ```
-Agent A reasons  →  "sector 4 cleared, 2 casualties, need medical"
+Agent A reasons  →  "north side cleared, 2 casualties, need medical"
                  ↓  compress
-Over the air     →  "S4|C2|MED"        9 bytes, ~1.5 seconds of tone
+Over the air     →  "N|C2|MED"         8 bytes, ~1.5 seconds of tone
                  ↓  expand
 Agent B receives →  full situational understanding + a decision
 ```
@@ -73,7 +73,7 @@ twice, never answered, never rebroadcast.
 ### 4. The codebook — the agents shorten their own protocol
 
 Once a body has been acknowledged, both devices refer to it by a two-character
-code instead of spending airtime saying it again. `S2|FIRE|H` becomes `R|KC`.
+code instead of spending airtime saying it again. `SW|FIRE|H` becomes `R|KC`.
 
 The usual problem with negotiated compression is agreeing on the code without
 spending more airtime than you save, and never disagreeing about what a code
@@ -97,9 +97,9 @@ and an 11-byte payload both cost 1.45s. Don't call it "3× faster."
 | payload | bytes | airtime |
 |---|---|---|
 | `R\|KC` | 4 | 1.19s |
-| `S2\|FIRE\|H` | 9 | 1.45s |
-| `S4\|C2\|MED\|H` | 11 | 1.45s |
-| `S4\|C2\|MED\|H1` | 12 | 1.58s |
+| `SW\|FIRE\|H` | 9 | 1.45s |
+| `N\|C2\|MED\|H` | 10 | 1.45s |
+| `N\|C2\|MED\|H1` | 12 | 1.58s |
 
 ---
 
@@ -139,21 +139,25 @@ sentence.
 Uppercase alphanumerics and `|`, two to four fields, hard ceiling 24 characters.
 
 ```
-S4|C2|MED     sector 4, 2 casualties, medical needed
-S7|CLR|0      sector 7 clear, no casualties
-S2|FIRE|H     sector 2, fire, high severity
-CMD|S4|GO     command: proceed to sector 4
+N|C2|MED      north sector, 2 casualties, medical needed
+E|CLR|0       east sector clear, no casualties
+SW|FIRE|H     southwest sector, fire, high severity
+CMD|NE|GO     command: proceed to the northeast
 REQ|SITREP    request a situation report
-ACK|S4        acknowledged, sector 4
-S4|C2|MED|H1  the same report, carrying one relay hop
+ACK|W         acknowledged, west sector
+N|C2|MED|H1   the same report, carrying one relay hop
 R|KC          a codebook alias for a body both sides have acknowledged
 ```
+
+Locations are compass points, not numbered sectors. "Sector 4" is invented
+jargon that needs a legend; everyone already knows where north is, and it costs
+the same byte budget.
 
 Unknown codes degrade rather than error. A garbled packet is normal in this
 medium — it is signal loss, not a crash.
 
-`H<n>` is the mesh hop count. It does not collide with `H` for high severity:
-the hop field requires a digit.
+`H<n>` is the mesh hop count. It does not collide with `H` for high severity
+(the hop field requires a digit) or with compass codes (none are `H`).
 
 ---
 

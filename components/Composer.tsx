@@ -15,7 +15,6 @@
 
 import { useMemo, useState } from "react";
 import {
-  SECTORS,
   buildPacket,
   describePacket,
   makePacket,
@@ -28,6 +27,9 @@ type Props = {
   disabled?: boolean;
   onTransmit: (packet: string, meaning: string) => void;
 };
+
+/** Same layout as the board, so picking a sector maps onto reading one. */
+const ROSE = ["NW", "N", "NE", "W", null, "E", "SW", "S", "SE"] as const;
 
 const REPORTS: { code: StatusCode; label: string }[] = [
   { code: "CLR", label: "CLEAR" },
@@ -136,21 +138,31 @@ export default function Composer({ role, disabled, onTransmit }: Props) {
     <div className="space-y-4 rounded-lg border border-edge bg-panel/40 p-4">
       {/* ---------------------------------------------------------- sector */}
       <div className="space-y-2">
-        <Label>SECTOR</Label>
-        <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-          {SECTORS.map((s) => (
-            <Chip
-              key={s}
-              active={sector === s}
-              disabled={disabled}
-              onClick={() => {
-                setSector(sector === s ? null : s);
-                setSitrep(false);
-              }}
-            >
-              {s}
-            </Chip>
-          ))}
+        <Label>DIRECTION</Label>
+        <div className="grid max-w-70 grid-cols-3 gap-2">
+          {ROSE.map((s, i) =>
+            s ? (
+              <Chip
+                key={s}
+                active={sector === s}
+                disabled={disabled}
+                onClick={() => {
+                  setSector(sector === s ? null : s);
+                  setSitrep(false);
+                }}
+              >
+                {s}
+              </Chip>
+            ) : (
+              <div
+                key={`hub-${i}`}
+                aria-hidden="true"
+                className="flex items-center justify-center text-[10px] tracking-[0.15em] text-dim/40"
+              >
+                HERE
+              </div>
+            )
+          )}
         </div>
       </div>
 

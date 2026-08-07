@@ -7,7 +7,11 @@
 // eight cells, on both devices, at the same moment — is the only way an
 // audience actually sees a world model crossing the air.
 
-import { SECTORS, STATUS, type SituationEntry } from "@/lib/protocol";
+import { STATUS, type SituationEntry } from "@/lib/protocol";
+
+// Laid out where the directions actually are. A compass rose reads as a map
+// at a glance; a row of eight boxes reads as a list you have to decode.
+const ROSE = ["NW", "N", "NE", "W", null, "E", "SW", "S", "SE"] as const;
 
 /** Expanded status text back to the tone it should be drawn in. */
 const TONE: Record<string, { cell: string; text: string }> = {
@@ -41,9 +45,22 @@ export default function SectorGrid({
 }) {
   const bySector = new Map(situation.map((e) => [e.sector, e]));
 
+  const known = situation.length;
+
   return (
-    <div className="grid grid-cols-4 gap-2">
-      {SECTORS.map((s) => {
+    <div className="grid grid-cols-3 gap-2">
+      {ROSE.map((s, i) => {
+        if (!s) {
+          return (
+            <div
+              key={`hub-${i}`}
+              className="flex flex-col items-center justify-center rounded-lg border border-edge/40 p-2 text-center"
+            >
+              <span className="text-lg font-bold tabular-nums text-fg">{known}</span>
+              <span className="text-[9px] tracking-[0.15em] text-dim">OF 8</span>
+            </div>
+          );
+        }
         const e = bySector.get(s);
         const tone = e ? (TONE[e.status] ?? { cell: "border-edge bg-panel", text: "text-fg" }) : null;
         const viaSound = e?.source === "acoustic";

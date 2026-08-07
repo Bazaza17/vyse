@@ -115,16 +115,23 @@ const WORD_NUM: Record<string, number> = {
   seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
 };
 
-/** Operators say "sector 4", "sec 4", "zone four", "s4", "area 7". Take them all. */
-function sectorFrom(text: string): string | null {
-  const digit = text.match(/\b(?:s|sec|sector|zone|area|grid)\s*[-#]?\s*([1-8])\b/i);
-  if (digit) return `S${digit[1]}`;
+/**
+ * Operators say "the north side", "northeast", "NE", "south west corner".
+ * Compound directions are tested first — "northeast" contains "north".
+ */
+const COMPASS: [RegExp, string][] = [
+  [/\b(?:north[\s-]?east|ne)\b/i, "NE"],
+  [/\b(?:north[\s-]?west|nw)\b/i, "NW"],
+  [/\b(?:south[\s-]?east|se)\b/i, "SE"],
+  [/\b(?:south[\s-]?west|sw)\b/i, "SW"],
+  [/\b(?:north|n)\b/i, "N"],
+  [/\b(?:south|s)\b/i, "S"],
+  [/\b(?:east|e)\b/i, "E"],
+  [/\b(?:west|w)\b/i, "W"],
+];
 
-  const word = text.match(
-    /\b(?:s|sec|sector|zone|area|grid)\s+(one|two|three|four|five|six|seven|eight)\b/i
-  );
-  if (word) return `S${WORD_NUM[word[1].toLowerCase()]}`;
-  return null;
+function sectorFrom(text: string): string | null {
+  return COMPASS.find(([re]) => re.test(text))?.[1] ?? null;
 }
 
 const NEGATED_CASUALTIES = /\b(?:no|zero|none|not?\s+any)\s+(?:casualt\w*|injur\w*|victim\w*|wounded|hurt)/i;
