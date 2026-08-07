@@ -21,6 +21,7 @@ import {
 import * as codebook from "@/lib/codebook";
 import { callsignFor, randomDemoPacket } from "@/lib/stubs";
 import Composer from "@/components/Composer";
+import OrdersPanel from "@/components/OrdersPanel";
 import SectorGrid from "@/components/SectorGrid";
 import SituationBoard from "@/components/SituationBoard";
 import TransmitLog, { packetBytes, type UiLogEntry } from "@/components/TransmitLog";
@@ -543,10 +544,35 @@ export default function Page() {
         active={listening}
       />
 
+      {/* A field unit waits to be told what to do and needs to answer; a
+          command unit reads the board and tasks against it. Same data, two
+          jobs, so the page leads with a different thing for each. */}
+      {activeRole === "field" && (
+        <OrdersPanel
+          log={log}
+          disabled={transmitting}
+          onAcknowledge={(packet) => {
+            setError(null);
+            void send(packet, describeOutgoing(packet), "tables");
+          }}
+        />
+      )}
+
+      {activeRole === "command" && (
+        <section className="space-y-3">
+          <h2 className="text-[11px] tracking-[0.2em] text-dim">
+            SECTOR BOARD · {situation.length}/8 KNOWN
+          </h2>
+          <SectorGrid situation={situation} flashSector={flashSector} tasked={tasked} />
+        </section>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-2">
         {/* ------------------------------------------------------- compose */}
         <section className="space-y-3">
-          <h2 className="text-[11px] tracking-[0.2em] text-dim">TRANSMIT</h2>
+          <h2 className="text-[11px] tracking-[0.2em] text-dim">
+            {activeRole === "command" ? "TASK A UNIT" : "REPORT WHAT YOU SEE"}
+          </h2>
 
           {/* Deterministic path: composing a packet can't fail. The freeform
               box below needs the agent, and the agent needs a network this
