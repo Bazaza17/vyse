@@ -136,7 +136,9 @@ export async function reasonCompress(
 
 ${CODEBOOK}
 
-Compress the operator's intent into ONE packet. Output the packet and nothing else: no quotes, no explanation, no code fences.`;
+Compress the operator's intent into ONE packet. Output the packet and nothing else: no quotes, no explanation, no code fences.
+
+Never invent a casualty count. Include C<n> only when the operator gave an actual number — "a few", "several", "a bunch" are not numbers, and a made-up count sends responders to the wrong scale of incident.`;
 
   const user = `What this unit already knows:
 ${situationBlock(situation)}
