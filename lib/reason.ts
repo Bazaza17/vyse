@@ -69,7 +69,12 @@ function situationBlock(situation: SituationEntry[]): string {
 function callOptions(system: string, user: string) {
   return {
     model: MODEL,
-    max_tokens: 400,
+    // Thinking is ON BY DEFAULT on Opus 5 and counts against max_tokens. At
+    // 400 the reasoning could consume the entire budget and the response came
+    // back with no text at all — which looked like "the agent is broken"
+    // rather than "the ceiling is too low". Headroom is cheap; these outputs
+    // are one packet or one sentence.
+    max_tokens: 2000,
     // Small, well-specified task — low effort keeps the round trip short.
     output_config: { effort: "low" as const },
     system,
@@ -146,18 +151,33 @@ JSON:`;
   const res = await api.messages.create(callOptions(system, user));
   const raw = textOf(res);
 
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-
-  let parsed: { meaning?: unknown; reply?: unknown };
-  try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
-  } catch {
+  if (!raw) {
+    console.warn("[agent] expand returned no text; stop_reason=", res.stop_reason);
     return null;
   }
 
-  if (typeof parsed.meaning !== "string" || !parsed.meaning.trim()) return null;
+  let parsed: { meaning?: unknown; reply?: unknown } = {};
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    try {
+      parsed = JSON.parse(raw.slice(start, end + 1));
+    } catch {
+      // fall through to the plain-prose path below
+    }
+  }
+
+  // If it answered in prose instead of JSON, that prose is still a perfectly
+  // good expansion. Losing the reply is a smaller failure than dropping to the
+  // code tables for a packet the model already understood.
+  if (typeof parsed.meaning !== "string" || !parsed.meaning.trim()) {
+    const prose = raw.replace(/```[a-z]*|```/g, "").trim();
+    if (prose && prose.length < 400 && !prose.startsWith("{")) {
+      return { meaning: prose.split("\n")[0].trim(), reply: null };
+    }
+    console.warn("[agent] expand output unparseable:", raw.slice(0, 200));
+    return null;
+  }
 
   const replyRaw = typeof parsed.reply === "string" ? sanitizePacket(parsed.reply) : "";
   return {
