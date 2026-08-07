@@ -61,7 +61,11 @@ export default function Landing() {
           </Link>
         </div>
 
-        <h1 className="mt-16 text-4xl leading-[1.1] text-fg sm:text-6xl">
+        <p className="mt-16 text-[11px] tracking-[0.25em] text-signal">
+          ENCRYPTED COORDINATION · NO NETWORK
+        </p>
+
+        <h1 className="mt-4 text-4xl leading-[1.1] text-fg sm:text-6xl">
           When the towers go down,
           <br />
           <span className="text-signal">they still talk.</span>
