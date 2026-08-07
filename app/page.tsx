@@ -11,7 +11,9 @@ import {
   makePacket,
   mergeSituation,
   parsePacket,
+  setHops,
   toSituationEntry,
+  withoutHops,
   type AgentState,
   type Packet,
   type SituationEntry,
@@ -35,6 +37,15 @@ const REPLY_DELAY_MS = 900;
 const ACK_WINDOW_MS = 8000;
 const MAX_ATTEMPTS = 2; // original plus one retransmit
 
+// Mesh. A relay is only worth the airtime if it can't loop, so every packet
+// this device sends, relays or hears is remembered by its hop-stripped body
+// for 30s. Anything already in that set is an echo: acknowledge it, show it,
+// but never expand it twice, never answer it, never rebroadcast it.
+const SEEN_TTL_MS = 30_000;
+const RELAY_MIN_MS = 1200;
+const RELAY_JITTER_MS = 1400;
+const DEFAULT_HOPS = 1;
+
 let logSeq = 0;
 const nextId = () => `e${++logSeq}`;
 
@@ -55,6 +66,13 @@ export default function Page() {
   const [online, setOnline] = useState(true);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [band, setBand] = useState<acoustic.Band>("AUDIBLE");
+  const [mesh, setMesh] = useState(false);
+  const meshRef = useRef(false);
+  const seenRef = useRef(new Map<string, number>());
+
+  useEffect(() => {
+    meshRef.current = mesh;
+  }, [mesh]);
 
   // The mic callback lives outside React's render cycle — read state through
   // refs so it never sees a stale snapshot.
@@ -180,19 +198,23 @@ export default function Page() {
     ) => {
       setTransmitting(true);
       const id = nextId();
+      // In mesh mode every originated packet carries one hop of TTL, so a
+      // neighbour can carry it past the sender's earshot.
+      const onAir = meshRef.current ? setHops(raw, DEFAULT_HOPS) : raw;
       try {
-        await acoustic.transmit(raw);
-        setLastSent(raw);
+        await acoustic.transmit(onAir);
+        setLastSent(onAir);
+        seenRef.current.set(withoutHops(onAir), Date.now());
 
         // Only reports need acknowledging. ACKs are terminal by definition,
         // and acking an ack is how you fill a room with tones forever.
-        const parsed = parsePacket(makePacket(raw));
+        const parsed = parsePacket(makePacket(onAir));
         const wantsAck = !parsed.verbs.includes("ACK") && !!parsed.sector;
 
         pushLog({
           id,
           dir: "tx",
-          raw,
+          raw: onAir,
           meaning,
           at: Date.now(),
           source,
@@ -202,7 +224,7 @@ export default function Page() {
           tries: wantsAck ? 1 : undefined,
         });
 
-        if (wantsAck && parsed.sector) armAckRef.current(id, raw, parsed.sector, 1);
+        if (wantsAck && parsed.sector) armAckRef.current(id, onAir, parsed.sector, 1);
         setSituation((prev) =>
           mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
         );
@@ -219,9 +241,31 @@ export default function Page() {
   const handlePacket = useCallback(
     async (packet: Packet) => {
       setPulseAt(Date.now());
-      setBusy("expanding");
       resolveAcks(packet);
 
+      const now = Date.now();
+      const base = withoutHops(packet.raw);
+      const seen = seenRef.current;
+      for (const [k, t] of seen) if (now - t > SEEN_TTL_MS) seen.delete(k);
+
+      // Already know this one — our own packet coming back off a relay, or a
+      // neighbour's rebroadcast. Proof the mesh moved it, but not new news.
+      if (seen.has(base)) {
+        seen.set(base, now);
+        pushLog({
+          id: nextId(),
+          dir: "rx",
+          raw: packet.raw,
+          meaning: "Relay echo — this packet is already on the board.",
+          at: packet.receivedAt,
+          source: "tables",
+          relay: true,
+        });
+        return;
+      }
+      seen.set(base, now);
+
+      setBusy("expanding");
       const result = await expand(currentState(), packet);
 
       pushLog({
@@ -237,12 +281,42 @@ export default function Page() {
       situationRef.current = result.situation;
       setBusy(null);
 
+      // Carry it one hop further. The transmit queue keeps this from
+      // colliding with the auto-reply below.
+      const hops = parsePacket(packet).hops;
+      if (meshRef.current && hops && hops > 0) {
+        const forwarded = setHops(base, hops - 1);
+        seenRef.current.set(base, Date.now());
+        setTimeout(
+          () => {
+            setTransmitting(true);
+            void acoustic
+              .transmit(forwarded)
+              .then(() =>
+                pushLog({
+                  id: nextId(),
+                  dir: "tx",
+                  raw: forwarded,
+                  meaning: `Relayed onward — ${describeOutgoing(forwarded)}`,
+                  at: Date.now(),
+                  source: "tables",
+                  relay: true,
+                  airtimeMs: acoustic.lastAirtime(),
+                })
+              )
+              .catch(() => {})
+              .finally(() => setTransmitting(false));
+          },
+          RELAY_MIN_MS + Math.random() * RELAY_JITTER_MS
+        );
+      }
+
       if (!autoReplyRef.current || !result.reply) return;
 
-      const now = Date.now();
+      const replyAt = Date.now();
       const { raw: lastRaw, at: lastAt } = lastReplyRef.current;
-      if (result.reply === lastRaw && now - lastAt < REPLY_COOLDOWN_MS) return;
-      lastReplyRef.current = { raw: result.reply, at: now };
+      if (result.reply === lastRaw && replyAt - lastAt < REPLY_COOLDOWN_MS) return;
+      lastReplyRef.current = { raw: result.reply, at: replyAt };
 
       await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
       await send(result.reply, describeOutgoing(result.reply), result.source);
@@ -503,6 +577,14 @@ export default function Page() {
           }`}
         >
           {band === "ULTRASOUND" ? "◊ INAUDIBLE" : "◊ GO INAUDIBLE"}
+        </button>
+        <button
+          onClick={() => setMesh((v) => !v)}
+          className={`rounded border px-2 py-1 tracking-widest ${
+            mesh ? "border-signal text-signal" : "border-edge"
+          }`}
+        >
+          ⇄ MESH {mesh ? "ON" : "OFF"}
         </button>
         <button
           onClick={() => void handlePacket(randomDemoPacket())}

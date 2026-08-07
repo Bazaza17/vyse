@@ -104,8 +104,41 @@ export type ParsedPacket = {
   severity: SeverityCode | null;
   casualties: number | null;
   verbs: VerbCode[];
+  /** Remaining relay hops, from an H<n> field. null when not a mesh packet. */
+  hops: number | null;
   unknown: string[];
 };
+
+/** Mesh: H<n> is the time-to-live, decremented at each rebroadcast. */
+const HOP_FIELD = /^H([0-9])$/;
+
+export function hopsOf(raw: string): number | null {
+  for (const f of raw.split("|")) {
+    const m = f.trim().toUpperCase().match(HOP_FIELD);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/** Strip the hop field — two relays of one report must compare as equal. */
+export function withoutHops(raw: string): string {
+  return raw
+    .split("|")
+    .filter((f) => !HOP_FIELD.test(f.trim().toUpperCase()))
+    .join("|");
+}
+
+/**
+ * Set the hop count, if the packet has room. Returns the packet unchanged
+ * when adding a field would break the 4-field ceiling — a mesh header is
+ * never worth dropping a field of actual meaning.
+ */
+export function setHops(raw: string, hops: number): string {
+  const base = withoutHops(raw);
+  if (hops <= 0) return base;
+  const candidate = `${base}|H${hops}`;
+  return isWellFormed(candidate) ? candidate : base;
+}
 
 export function parsePacket(packet: Packet): ParsedPacket {
   const out: ParsedPacket = {
@@ -114,6 +147,7 @@ export function parsePacket(packet: Packet): ParsedPacket {
     severity: null,
     casualties: null,
     verbs: [],
+    hops: null,
     unknown: [],
   };
 
@@ -121,7 +155,9 @@ export function parsePacket(packet: Packet): ParsedPacket {
     const f = field.trim().toUpperCase();
     if (!f) continue;
 
-    if (/^S[1-8]$/.test(f)) {
+    if (HOP_FIELD.test(f)) {
+      out.hops ??= Number(f.slice(1));
+    } else if (/^S[1-8]$/.test(f)) {
       out.sector ??= f;
     } else if (f in STATUS) {
       out.status ??= f as StatusCode;

@@ -17,6 +17,8 @@ export type UiLogEntry = LogEntry & {
   /** Link layer: did anything come back referencing this sector? */
   ack?: "pending" | "acked" | "failed";
   tries?: number;
+  /** Carried for someone else, or heard back off a relay. */
+  relay?: boolean;
 };
 
 const ACK_LABEL: Record<string, { text: string; cls: string }> = {
@@ -65,6 +67,7 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
               {e.confidence === "partial" && (
                 <span className="text-alert">PARTIAL</span>
               )}
+              {e.relay && <span className="text-signal">⇄ MESH</span>}
               {e.ack && (
                 <span className={ACK_LABEL[e.ack].cls}>
                   {ACK_LABEL[e.ack].text}

@@ -154,7 +154,22 @@ export function lastAirtime(): number {
   return lastAirtimeMs;
 }
 
-async function play(text: string, gateMic: boolean): Promise<void> {
+// One speaker, one channel. A relay, an auto-reply and a retransmit can all
+// want it at the same moment; overlapping waveforms decode as nothing. Every
+// transmission goes through this queue and plays in order.
+let channel: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(job: () => Promise<T>): Promise<T> {
+  const run = channel.then(job, job);
+  channel = run.catch(() => {});
+  return run;
+}
+
+function play(text: string, gateMic: boolean): Promise<void> {
+  return enqueue(() => playNow(text, gateMic));
+}
+
+async function playNow(text: string, gateMic: boolean): Promise<void> {
   if (instance === null || !audioCtx) throw new Error("call init() first");
 
   if (gateMic) isTransmitting = true; // so we don't decode ourselves

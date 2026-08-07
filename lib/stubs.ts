@@ -39,6 +39,7 @@ export const DEMO_PACKETS: Packet[] = [
   makePacket("REQ|SITREP"),
   makePacket("CMD|S4|GO"),
   makePacket("S9|XX|ZZ"), // deliberately garbled — must degrade, not crash
+  makePacket("S3|BLK|H1"), // carries a hop — exercises the mesh relay
 ];
 
 export function randomDemoPacket(): Packet {
