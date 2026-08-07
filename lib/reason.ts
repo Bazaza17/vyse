@@ -82,12 +82,44 @@ function callOptions(system: string, user: string) {
   };
 }
 
-function textOf(res: Anthropic.Message): string {
-  return res.content
-    .filter((b): b is Anthropic.TextBlock => b.type === "text")
+/**
+ * One call, with an automatic fallback model.
+ *
+ * Opus 5 runs safety classifiers that can decline a request outright — HTTP
+ * 200, `stop_reason: "refusal"`, empty content. A mass-casualty incident
+ * report is exactly the kind of benign-but-adjacent material that trips them,
+ * and it did: every expand call came back refused. `fallbacks: "default"` has
+ * the API re-run a declined request on another model server-side, routed by
+ * refusal category, so one round trip still returns an answer.
+ */
+async function ask(
+  system: string,
+  user: string
+): Promise<{ text: string; refused: boolean }> {
+  const api = getClient();
+  if (!api) return { text: "", refused: false };
+
+  const res = await api.beta.messages.create({
+    ...callOptions(system, user),
+    betas: ["server-side-fallback-2026-07-01"],
+    // Not typed in this SDK version yet; the wire format is a bare string.
+    fallbacks: "default",
+  } as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+
+  const text = res.content
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
     .map((b) => b.text)
     .join("")
     .trim();
+
+  if (res.stop_reason === "refusal") {
+    console.warn(
+      "[agent] refused after fallback; category=",
+      (res as { stop_details?: { category?: string } }).stop_details?.category
+    );
+    return { text: "", refused: true };
+  }
+  return { text, refused: false };
 }
 
 /** situation → packet. Returns null on any failure; caller falls back. */
@@ -113,8 +145,8 @@ Operator's intent: ${intent}
 
 Packet:`;
 
-  const res = await api.messages.create(callOptions(system, user));
-  const packet = sanitizePacket(textOf(res));
+  const { text } = await ask(system, user);
+  const packet = sanitizePacket(text);
   return isWellFormed(packet) ? packet : null;
 }
 
@@ -148,13 +180,8 @@ Packet received: ${packet}
 
 JSON:`;
 
-  const res = await api.messages.create(callOptions(system, user));
-  const raw = textOf(res);
-
-  if (!raw) {
-    console.warn("[agent] expand returned no text; stop_reason=", res.stop_reason);
-    return null;
-  }
+  const { text: raw } = await ask(system, user);
+  if (!raw) return null;
 
   let parsed: { meaning?: unknown; reply?: unknown } = {};
   const start = raw.indexOf("{");
