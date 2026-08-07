@@ -30,9 +30,14 @@ function shortStatus(status: string): string {
 export default function SectorGrid({
   situation,
   flashSector,
+  tasked,
 }: {
   situation: SituationEntry[];
   flashSector?: string | null;
+  /** Sector -> directive label. A command unit that only issues orders has no
+      status to show, and an empty board reads as a broken app rather than as
+      "nobody has reported yet". */
+  tasked?: Record<string, string>;
 }) {
   const bySector = new Map(situation.map((e) => [e.sector, e]));
 
@@ -48,7 +53,11 @@ export default function SectorGrid({
           <div
             key={s}
             className={`relative rounded-lg border p-2 transition-colors duration-500 ${
-              e ? tone!.cell : "border-dashed border-edge/60"
+              e
+                ? tone!.cell
+                : tasked?.[s]
+                  ? "border-signal/40 bg-signal/5"
+                  : "border-dashed border-edge/60"
             } ${flashing ? "ring-2 ring-live" : ""}`}
           >
             <div className="flex items-baseline justify-between">
@@ -62,8 +71,12 @@ export default function SectorGrid({
             </div>
 
             <div className={`mt-1 text-[11px] tracking-wide ${e ? tone!.text : "text-dim/40"}`}>
-              {e ? shortStatus(e.status) : "NO DATA"}
+              {e ? shortStatus(e.status) : (tasked?.[s] ?? "NO DATA")}
             </div>
+
+            {!e && tasked?.[s] && (
+              <div className="mt-1 text-[9px] tracking-widest text-signal">ISSUED</div>
+            )}
 
             {e && (
               <div className="mt-1 flex items-center gap-1 text-[9px] tracking-widest">

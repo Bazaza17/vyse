@@ -19,7 +19,8 @@ import {
   type SituationEntry,
 } from "@/lib/protocol";
 import * as codebook from "@/lib/codebook";
-import { callsignFor, presetsFor, randomDemoPacket } from "@/lib/stubs";
+import { callsignFor, randomDemoPacket } from "@/lib/stubs";
+import Composer from "@/components/Composer";
 import SectorGrid from "@/components/SectorGrid";
 import SituationBoard from "@/components/SituationBoard";
 import TransmitLog, { packetBytes, type UiLogEntry } from "@/components/TransmitLog";
@@ -79,6 +80,7 @@ export default function Page() {
   const [mesh, setMesh] = useState(false);
   const [codebookSize, setCodebookSize] = useState(0);
   const [flashSector, setFlashSector] = useState<string | null>(null);
+  const [tasked, setTasked] = useState<Record<string, string>>({});
   const [agentState, setAgentState] = useState<ReturnType<typeof agentStatus>>("no_key");
   const meshRef = useRef(false);
   const seenRef = useRef(new Map<string, number>());
@@ -122,6 +124,20 @@ export default function Page() {
 
   const pushLog = useCallback((entry: UiLogEntry) => {
     setLog((prev) => [entry, ...prev].slice(0, 40));
+  }, []);
+
+  /** Verb packets carry no status but still say something about a sector. */
+  const noteDirective = useCallback((raw: string) => {
+    const p = parsePacket(makePacket(raw));
+    if (!p.sector || p.status) return;
+    const label = p.verbs.includes("ACK")
+      ? "ACKNOWLEDGED"
+      : p.verbs.includes("HOLD")
+        ? "HOLDING"
+        : p.verbs.includes("GO")
+          ? "TASKED"
+          : null;
+    if (label) setTasked((t) => ({ ...t, [p.sector as string]: label }));
   }, []);
 
   const patchLog = useCallback((id: string, patch: Partial<UiLogEntry>) => {
@@ -254,6 +270,7 @@ export default function Page() {
 
         // Retransmits must repeat the body, not the alias — if the alias were
         // the thing that got lost, resending it changes nothing.
+        noteDirective(onAir);
         if (wantsAck && parsed.sector) armAckRef.current(id, raw, parsed.sector, 1);
         setSituation((prev) =>
           mergeSituation(prev, toSituationEntry(makePacket(raw), "local"))
@@ -264,7 +281,7 @@ export default function Page() {
         setTransmitting(false);
       }
     },
-    [pushLog]
+    [noteDirective, pushLog]
   );
 
   /** A packet landed. Expand it, merge it, maybe answer. */
@@ -326,6 +343,7 @@ export default function Page() {
       situationRef.current = result.situation;
       setBusy(null);
 
+      noteDirective(packet.raw);
       const litUp = parsePacket(packet).sector;
       if (litUp) {
         setFlashSector(litUp);
@@ -372,7 +390,7 @@ export default function Page() {
       await new Promise((r) => setTimeout(r, REPLY_DELAY_MS));
       await send(result.reply, describeOutgoing(result.reply), result.source);
     },
-    [currentState, pushLog, resolveAcks, send]
+    [currentState, noteDirective, pushLog, resolveAcks, send]
   );
 
   /** Role select doubles as the user gesture that unlocks audio. */
@@ -491,7 +509,6 @@ export default function Page() {
   // ------------------------------------------------------------------ main
 
   const activeRole: Role = role ?? "field";
-  const presets = presetsFor(activeRole);
 
   // Total traffic that has crossed the room. A judge can read this off the
   // screen without understanding anything else on it.
@@ -529,50 +546,62 @@ export default function Page() {
       <div className="grid gap-4 lg:grid-cols-2">
         {/* ------------------------------------------------------- compose */}
         <section className="space-y-3">
-          <h2 className="text-[11px] tracking-widest text-dim">TRANSMIT</h2>
+          <h2 className="text-[11px] tracking-[0.2em] text-dim">TRANSMIT</h2>
 
-          <div className="flex gap-2">
-            <input
-              value={intent}
-              onChange={(e) => setIntent(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void compose(intent);
-              }}
-              placeholder="Describe the situation…"
-              className="min-w-0 flex-1 rounded-lg border border-edge bg-panel px-3 py-3 text-sm outline-none placeholder:text-dim focus:border-signal"
-            />
-            <button
-              onClick={() => void compose(intent)}
-              disabled={transmitting || !intent.trim()}
-              className="rounded-lg border border-signal bg-signal/15 px-4 py-3 text-sm font-bold tracking-widest text-signal transition disabled:opacity-40"
-            >
-              SEND
-            </button>
-          </div>
+          {/* Deterministic path: composing a packet can't fail. The freeform
+              box below needs the agent, and the agent needs a network this
+              product is premised on not having. */}
+          <Composer
+            role={activeRole}
+            disabled={transmitting}
+            onTransmit={(packet, meaning) => {
+              setError(null);
+              void send(packet, meaning, "tables");
+            }}
+          />
 
-          {/* Sits under the input, not at the bottom of the page — a failure
-              nobody notices is the same as a wrong packet. */}
+          <details className="group">
+            <summary className="cursor-pointer list-none text-[10px] tracking-[0.2em] text-dim transition-colors hover:text-fg/70">
+              <span className="inline-block transition-transform group-open:rotate-90">
+                ▸
+              </span>{" "}
+              OR DESCRIBE IT IN WORDS
+              <span className={agentState === "agent" ? "text-live" : "text-dim/60"}>
+                {" "}
+                · {agentState === "agent" ? "AGENT" : "NEEDS AGENT"}
+              </span>
+            </summary>
+
+            <div className="mt-2 flex gap-2">
+              <input
+                value={intent}
+                onChange={(e) => setIntent(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void compose(intent);
+                }}
+                placeholder="Sector 4 cleared, two casualties, need medical…"
+                aria-label="Describe the situation in plain language"
+                className="min-h-12 min-w-0 flex-1 rounded-md border border-edge bg-panel px-3 text-sm outline-none transition-colors placeholder:text-dim/70 focus-visible:border-signal focus-visible:ring-2 focus-visible:ring-signal/40"
+              />
+              <button
+                onClick={() => void compose(intent)}
+                disabled={transmitting || !intent.trim()}
+                className="min-h-12 rounded-md border border-edge px-4 text-sm font-bold tracking-[0.2em] text-fg/80 transition-colors hover:border-signal hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40"
+              >
+                SEND
+              </button>
+            </div>
+          </details>
+
+          {/* A failure nobody notices is the same as a wrong packet. */}
           {error && (
             <p
               role="alert"
-              className="rounded-lg border border-alert bg-alert/15 p-3 text-sm leading-snug text-alert"
+              className="rounded-md border border-alert bg-alert/15 p-3 text-sm leading-snug text-alert"
             >
               {error}
             </p>
           )}
-
-          <div className="flex flex-wrap gap-2">
-            {presets.map((p) => (
-              <button
-                key={p}
-                onClick={() => void compose(p)}
-                disabled={transmitting}
-                className="rounded-full border border-edge bg-panel px-3 py-2 text-xs text-fg/80 transition hover:border-signal disabled:opacity-40"
-              >
-                {p}
-              </button>
-            ))}
-          </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-dim">
             <button
@@ -599,7 +628,7 @@ export default function Page() {
           <h2 className="pt-2 text-[11px] tracking-widest text-dim">
             SITUATION · {situation.length}/8 SECTORS KNOWN
           </h2>
-          <SectorGrid situation={situation} flashSector={flashSector} />
+          <SectorGrid situation={situation} flashSector={flashSector} tasked={tasked} />
           <details className="text-xs text-dim">
             <summary className="cursor-pointer tracking-widest">DETAIL</summary>
             <div className="pt-2">
