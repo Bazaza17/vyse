@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as acoustic from "@/lib/acoustic";
-import { compress, describeOutgoing, expand } from "@/lib/agent";
+import { agentStatus, compress, describeOutgoing, expand } from "@/lib/agent";
 import {
   makePacket,
   mergeSituation,
@@ -48,6 +48,14 @@ const RELAY_MIN_MS = 1200;
 const RELAY_JITTER_MS = 1400;
 const DEFAULT_HOPS = 1;
 
+const AGENT_LABEL: Record<string, string> = {
+  agent: "AGENT LIVE",
+  offline: "AGENT OFFLINE · TABLES",
+  no_key: "NO API KEY · TABLES",
+  key_rejected: "API KEY REJECTED · TABLES",
+  rate_limited: "AGENT RATE LIMITED · TABLES",
+};
+
 let logSeq = 0;
 const nextId = () => `e${++logSeq}`;
 
@@ -71,6 +79,7 @@ export default function Page() {
   const [mesh, setMesh] = useState(false);
   const [codebookSize, setCodebookSize] = useState(0);
   const [flashSector, setFlashSector] = useState<string | null>(null);
+  const [agentState, setAgentState] = useState<ReturnType<typeof agentStatus>>("no_key");
   const meshRef = useRef(false);
   const seenRef = useRef(new Map<string, number>());
 
@@ -297,6 +306,7 @@ export default function Page() {
 
       setBusy("expanding");
       const result = await expand(currentState(), packet);
+      setAgentState(agentStatus());
 
       // Heard the body in full — now this device can recognise its code too.
       if (!aliasBody && codebook.learn(base)) setCodebookSize(codebook.size());
@@ -407,6 +417,7 @@ export default function Page() {
       setBusy("compressing");
       setError(null);
       const { packet, source } = await compress(currentState(), text);
+      setAgentState(agentStatus());
       setBusy(null);
 
       if (!packet) {
@@ -611,6 +622,18 @@ export default function Page() {
         {codebookSize > 0 && (
           <span className="text-live">⌘ CODEBOOK {codebookSize}</span>
         )}
+        <span
+          className={
+            agentState === "agent"
+              ? "text-live"
+              : agentState === "key_rejected" || agentState === "rate_limited"
+                ? "text-alert"
+                : "text-dim"
+          }
+          title="Why the code tables are being used instead of the agent"
+        >
+          {AGENT_LABEL[agentState]}
+        </span>
         <span className="text-edge">|</span>
         <span>{acoustic.protocolName()}</span>
         {/* Both devices must be on the same band or nothing decodes. */}

@@ -46,6 +46,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "unknown mode" }, { status: 400 });
   } catch (err) {
     console.error("[agent]", err);
+    // Distinguish "no key configured" from "key rejected". They look identical
+    // from the client otherwise, and staring at CODE TABLE with no idea which
+    // one you're looking at wastes more time than the fallback ever saves.
+    const status = (err as { status?: number })?.status;
+    if (status === 401) return NextResponse.json({ error: "key_rejected" });
+    if (status === 429) return NextResponse.json({ error: "rate_limited" });
     return NextResponse.json({ error: "agent unavailable" });
   }
 }

@@ -39,11 +39,26 @@ export type CompressResult = {
 const API_TIMEOUT_MS = 3500;
 
 /**
+ * Why the agent path is not being used, if it isn't. The fallback is silent by
+ * design — but silence about a *misconfiguration* just costs you an evening.
+ */
+export type AgentStatus = "agent" | "offline" | "no_key" | "key_rejected" | "rate_limited";
+
+let lastStatus: AgentStatus = "no_key";
+
+export function agentStatus(): AgentStatus {
+  return lastStatus;
+}
+
+/**
  * Ask the server-side agent. Returns null fast — and without a network
  * round trip at all in airplane mode — so the caller falls back cleanly.
  */
 async function ask<T>(body: unknown): Promise<T | null> {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    lastStatus = "offline";
+    return null;
+  }
 
   try {
     const res = await fetch("/api/agent", {
@@ -52,10 +67,30 @@ async function ask<T>(body: unknown): Promise<T | null> {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    if (!res.ok) {
+      lastStatus = "offline";
+      return null;
+    }
+
+    const json = (await res.json()) as T & { error?: string };
+    if (json.error === "key_rejected") {
+      lastStatus = "key_rejected";
+      return null;
+    }
+    if (json.error === "rate_limited") {
+      lastStatus = "rate_limited";
+      return null;
+    }
+    if (json.error) {
+      lastStatus = "no_key";
+      return null;
+    }
+
+    lastStatus = "agent";
+    return json;
   } catch {
-    return null; // offline, timed out, no key — all the same to us
+    lastStatus = "offline"; // timed out or unreachable — the demo path
+    return null;
   }
 }
 
