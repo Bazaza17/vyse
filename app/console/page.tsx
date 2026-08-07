@@ -81,6 +81,12 @@ export default function Page() {
   const [mesh, setMesh] = useState(false);
   const [codebookSize, setCodebookSize] = useState(0);
   const [flashSector, setFlashSector] = useState<string | null>(null);
+  // Diagnostics stay one query param away for rehearsal, off screen for judges.
+  // Read lazily rather than in an effect — it never changes after mount, and
+  // the initialiser doesn't run during SSR.
+  const [devTools] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).has("dev")
+  );
   const [tasked, setTasked] = useState<Record<string, string>>({});
   const [agentState, setAgentState] = useState<ReturnType<typeof agentStatus>>("no_key");
   const meshRef = useRef(false);
@@ -478,7 +484,7 @@ export default function Page() {
               key={r}
               disabled={booting}
               onClick={() => void start(r)}
-              className="w-full rounded-lg border border-edge bg-panel p-4 text-left transition hover:border-signal disabled:opacity-50"
+              className="w-full rounded-md bg-panel p-4 text-left transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-50"
             >
               <div className="text-lg font-bold text-fg">
                 {r === "field" ? "FIELD UNIT" : "COMMAND"}
@@ -499,7 +505,7 @@ export default function Page() {
         </p>
 
         {error && (
-          <p className="rounded-lg border border-alert/40 bg-alert/10 p-3 text-xs text-alert">
+          <p className="rounded-r-md border-l-2 border-alert bg-alert/10 py-3 pr-3 pl-4 text-xs text-alert">
             {error}
           </p>
         )}
@@ -520,7 +526,7 @@ export default function Page() {
     <main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-4 p-4 sm:p-6">
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-bold tracking-[0.3em] text-signal">VYSE</h1>
-        <span className="rounded border border-edge px-2 py-1 text-[11px] tracking-widest text-dim">
+        <span className="rounded-sm bg-raised px-2 py-1 text-[11px] tracking-widest text-dim">
           {callsignFor(activeRole)} · {activeRole.toUpperCase()}
         </span>
         <span
@@ -607,12 +613,12 @@ export default function Page() {
                 }}
                 placeholder="Sector 4 cleared, two casualties, need medical…"
                 aria-label="Describe the situation in plain language"
-                className="min-h-12 min-w-0 flex-1 rounded-md border border-edge bg-panel px-3 text-sm outline-none transition-colors placeholder:text-dim/70 focus-visible:border-signal focus-visible:ring-2 focus-visible:ring-signal/40"
+                className="min-h-12 min-w-0 flex-1 rounded-md bg-raised px-3 text-sm outline-none transition-colors placeholder:text-dim/70 focus-visible:ring-2 focus-visible:ring-signal/50"
               />
               <button
                 onClick={() => void compose(intent)}
                 disabled={transmitting || !intent.trim()}
-                className="min-h-12 rounded-md border border-edge px-4 text-sm font-bold tracking-[0.2em] text-fg/80 transition-colors hover:border-signal hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40"
+                className="min-h-12 rounded-md bg-raised px-4 text-sm font-bold tracking-[0.2em] text-fg/80 transition-colors hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40"
               >
                 SEND
               </button>
@@ -623,7 +629,7 @@ export default function Page() {
           {error && (
             <p
               role="alert"
-              className="rounded-md border border-alert bg-alert/15 p-3 text-sm leading-snug text-alert"
+              className="rounded-r-md border-l-2 border-alert bg-alert/10 py-3 pr-3 pl-4 text-sm leading-snug text-alert"
             >
               {error}
             </p>
@@ -632,7 +638,7 @@ export default function Page() {
           <div className="flex flex-wrap items-center gap-3 text-xs text-dim">
             <button
               onClick={() => setAutoReply((v) => !v)}
-              className="rounded border border-edge px-2 py-1 tracking-widest"
+              className="min-h-11 rounded-md bg-raised px-3 tracking-widest transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
             >
               AUTO-REPLY{" "}
               <span className={autoReply ? "text-live" : "text-dim"}>
@@ -644,7 +650,7 @@ export default function Page() {
                 lastSent && void send(lastSent, describeOutgoing(lastSent), "tables")
               }
               disabled={!lastSent || transmitting}
-              className="rounded border border-edge px-2 py-1 tracking-widest disabled:opacity-40"
+              className="min-h-11 rounded-md bg-raised px-3 tracking-widest transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40"
             >
               RESEND LAST
             </button>
@@ -702,26 +708,28 @@ export default function Page() {
             );
           }}
           disabled={transmitting}
-          className={`rounded border px-2 py-1 tracking-widest disabled:opacity-40 ${
-            band === "ULTRASOUND" ? "border-live text-live" : "border-edge"
+          className={`min-h-11 rounded-md px-3 tracking-widest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40 ${
+            band === "ULTRASOUND" ? "bg-live/15 text-live" : "bg-raised hover:text-fg"
           }`}
         >
           {band === "ULTRASOUND" ? "◊ INAUDIBLE" : "◊ GO INAUDIBLE"}
         </button>
         <button
           onClick={() => setMesh((v) => !v)}
-          className={`rounded border px-2 py-1 tracking-widest ${
-            mesh ? "border-signal text-signal" : "border-edge"
+          className={`min-h-11 rounded-md px-3 tracking-widest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal ${
+            mesh ? "bg-signal/15 text-signal" : "bg-raised hover:text-fg"
           }`}
         >
           ⇄ MESH {mesh ? "ON" : "OFF"}
         </button>
-        <button
-          onClick={() => void handlePacket(randomDemoPacket())}
-          className="ml-auto rounded border border-edge px-2 py-1 tracking-widest"
-        >
-          SIMULATE RX (dev)
-        </button>
+        {devTools && (
+          <button
+            onClick={() => void handlePacket(randomDemoPacket())}
+            className="ml-auto min-h-11 rounded-md bg-raised px-3 tracking-widest transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+          >
+            SIMULATE RX
+          </button>
+        )}
         <button
           onClick={() => {
             // Plays a packet without gating the mic — this device should hear
@@ -734,9 +742,9 @@ export default function Page() {
               .finally(() => setTransmitting(false));
           }}
           disabled={!listening || transmitting}
-          className="rounded border border-edge px-2 py-1 tracking-widest disabled:opacity-40"
+          className={`min-h-11 rounded-md bg-raised px-3 tracking-widest transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40 ${devTools ? "" : "ml-auto"}`}
         >
-          SELF-TEST LOOPBACK
+          SELF-TEST
         </button>
       </footer>
     </main>

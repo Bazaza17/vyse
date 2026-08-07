@@ -74,9 +74,9 @@ export default function Waveform({
       const flash = sincePulse < PULSE_MS ? 1 - sincePulse / PULSE_MS : 0;
 
       const color = txRef.current
-        ? "255,176,32" // amber while we're the one making noise
+        ? "240,169,44" // amber while we're the one making noise
         : flash > 0
-          ? "34,211,167"
+          ? "45,212,167"
           : "124,131,145";
 
       for (let i = 0; i < bars; i++) {
@@ -108,7 +108,7 @@ export default function Waveform({
       ctx.fillRect(0, h - 2, Math.max(2, level * w), 2);
 
       if (flash > 0) {
-        ctx.strokeStyle = `rgba(34,211,167,${flash * 0.8})`;
+        ctx.strokeStyle = `rgba(45,212,167,${flash * 0.8})`;
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, w - 2, h - 2);
       }
@@ -125,7 +125,7 @@ export default function Waveform({
       : "IDLE";
 
   return (
-    <div className="rounded-lg border border-edge bg-panel p-3">
+    <div className="rounded-md bg-panel p-3">
       <div className="mb-2 flex items-center justify-between text-[11px] tracking-widest">
         <span
           className={
@@ -140,7 +140,7 @@ export default function Waveform({
         </span>
         <span className="text-dim">ACOUSTIC 1.2–6 kHz</span>
       </div>
-      <canvas ref={canvasRef} className="h-20 w-full sm:h-28" />
+      <canvas ref={canvasRef} className="h-12 w-full sm:h-24" />
     </div>
   );
 }

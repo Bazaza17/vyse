@@ -78,7 +78,7 @@ function Chip({
       } ${
         active
           ? "border-signal bg-signal/20 text-signal"
-          : "border-edge bg-panel text-fg/70 hover:border-fg/30 hover:text-fg"
+          : "border-transparent bg-raised text-fg/75 hover:bg-raised/70 hover:text-fg"
       }`}
     >
       {children}
@@ -135,7 +135,7 @@ export default function Composer({ role, disabled, onTransmit }: Props) {
   const reporting = role === "field" || !directive;
 
   return (
-    <div className="space-y-4 rounded-lg border border-edge bg-panel/40 p-4">
+    <div className="space-y-5 rounded-md bg-panel p-4 sm:p-5">
       {/* ---------------------------------------------------------- sector */}
       <div className="space-y-2">
         <Label>DIRECTION</Label>
@@ -270,7 +270,7 @@ export default function Composer({ role, disabled, onTransmit }: Props) {
       </div>
 
       {/* --------------------------------------------------------- preview */}
-      <div className="flex flex-wrap items-center gap-3 border-t border-edge pt-4">
+      <div className="flex flex-wrap items-center gap-3 border-t border-hair pt-4">
         <div className="min-w-0 flex-1">
           <Label>ON AIR</Label>
           <div className="mt-1 flex flex-wrap items-baseline gap-3">

@@ -1,14 +1,19 @@
 @import "tailwindcss";
 
 @theme {
-  --color-void: #08090b;
-  --color-panel: #101217;
-  --color-edge: #23262e;
-  --color-dim: #7c8391;
-  --color-fg: #e9ebee;
-  --color-signal: #ffb020;
-  --color-live: #22d3a7;
-  --color-alert: #ff5252;
+  /* Surfaces step up from the background rather than being outlined. Boxes
+     that each carry a visible border give every element the same weight, so
+     nothing reads as more important than anything else. */
+  --color-void: #07080a;
+  --color-panel: #0e1014;
+  --color-raised: #14171c;
+  --color-edge: #1c2027; /* only where a real edge is needed */
+  --color-hair: #16191f; /* internal dividers, barely there */
+  --color-dim: #6f7684;
+  --color-fg: #e8eaee;
+  --color-signal: #f0a92c;
+  --color-live: #2dd4a7;
+  --color-alert: #f2614c;
 
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 }

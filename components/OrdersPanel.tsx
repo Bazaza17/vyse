@@ -41,7 +41,7 @@ export default function OrdersPanel({ log, disabled, onAcknowledge }: Props) {
 
   if (!order) {
     return (
-      <section className="rounded-lg border border-dashed border-edge/70 p-6 text-center">
+      <section className="rounded-md bg-panel/60 p-6 text-center">
         <p className="text-[10px] tracking-[0.2em] text-dim">STANDING BY</p>
         <p className="mt-2 text-sm text-dim">
           No orders received. Report what you see below.
@@ -55,8 +55,8 @@ export default function OrdersPanel({ log, disabled, onAcknowledge }: Props) {
   return (
     <section
       aria-live="polite"
-      className={`rounded-lg border-2 p-5 transition-colors duration-300 ${
-        answered ? "border-edge bg-panel" : "border-signal bg-signal/10"
+      className={`rounded-r-md border-l-4 bg-panel p-5 transition-colors duration-300 ${
+        answered ? "border-hair" : "border-signal bg-signal/8"
       }`}
     >
       <div className="flex items-center gap-2 text-[10px] tracking-[0.2em]">
@@ -78,7 +78,7 @@ export default function OrdersPanel({ log, disabled, onAcknowledge }: Props) {
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <code className="rounded border border-edge px-2 py-1 text-sm tracking-[0.2em] text-dim">
+        <code className="rounded-sm bg-raised px-2 py-1 text-sm tracking-[0.2em] text-dim">
           {entry.raw}
         </code>
 

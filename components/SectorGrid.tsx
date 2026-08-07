@@ -15,13 +15,13 @@ const ROSE = ["NW", "N", "NE", "W", null, "E", "SW", "S", "SE"] as const;
 
 /** Expanded status text back to the tone it should be drawn in. */
 const TONE: Record<string, { cell: string; text: string }> = {
-  [STATUS.CLR]: { cell: "border-live/50 bg-live/10", text: "text-live" },
-  [STATUS.MED]: { cell: "border-signal/60 bg-signal/15", text: "text-signal" },
-  [STATUS.FIRE]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
-  [STATUS.TRAP]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
-  [STATUS.EVAC]: { cell: "border-signal/60 bg-signal/15", text: "text-signal" },
-  [STATUS.BLK]: { cell: "border-edge bg-panel", text: "text-dim" },
-  [STATUS.HAZ]: { cell: "border-alert/60 bg-alert/15", text: "text-alert" },
+  [STATUS.CLR]: { cell: "border-transparent bg-live/12", text: "text-live" },
+  [STATUS.MED]: { cell: "border-transparent bg-signal/15", text: "text-signal" },
+  [STATUS.FIRE]: { cell: "border-transparent bg-alert/15", text: "text-alert" },
+  [STATUS.TRAP]: { cell: "border-transparent bg-alert/15", text: "text-alert" },
+  [STATUS.EVAC]: { cell: "border-transparent bg-signal/15", text: "text-signal" },
+  [STATUS.BLK]: { cell: "border-transparent bg-raised", text: "text-dim" },
+  [STATUS.HAZ]: { cell: "border-transparent bg-alert/15", text: "text-alert" },
 };
 
 /** Shortest honest label that fits a cell. */
@@ -54,7 +54,7 @@ export default function SectorGrid({
           return (
             <div
               key={`hub-${i}`}
-              className="flex flex-col items-center justify-center rounded-lg border border-edge/40 p-2 text-center"
+              className="flex flex-col items-center justify-center rounded-md p-2 text-center"
             >
               <span className="text-lg font-bold tabular-nums text-fg">{known}</span>
               <span className="text-[9px] tracking-[0.15em] text-dim">OF 8</span>
@@ -62,19 +62,19 @@ export default function SectorGrid({
           );
         }
         const e = bySector.get(s);
-        const tone = e ? (TONE[e.status] ?? { cell: "border-edge bg-panel", text: "text-fg" }) : null;
+        const tone = e ? (TONE[e.status] ?? { cell: "border-transparent bg-raised", text: "text-fg" }) : null;
         const viaSound = e?.source === "acoustic";
         const flashing = flashSector === s;
 
         return (
           <div
             key={s}
-            className={`relative rounded-lg border p-2 transition-colors duration-500 ${
+            className={`relative rounded-md border p-2 transition-colors duration-500 ${
               e
                 ? tone!.cell
                 : tasked?.[s]
-                  ? "border-signal/40 bg-signal/5"
-                  : "border-dashed border-edge/60"
+                  ? "border-transparent bg-signal/8"
+                  : "border-transparent bg-panel/50"
             } ${flashing ? "ring-2 ring-live" : ""}`}
           >
             <div className="flex items-baseline justify-between">

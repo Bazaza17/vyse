@@ -46,7 +46,7 @@ function clock(at: number): string {
 export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
   if (!entries.length) {
     return (
-      <div className="rounded-lg border border-dashed border-edge p-6 text-center text-sm text-dim">
+      <div className="rounded-md bg-panel/60 p-6 text-center text-sm text-dim">
         No traffic yet. Transmit, or wait for the other device.
       </div>
     );
@@ -59,8 +59,8 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
         return (
           <li
             key={e.id}
-            className={`rounded-lg border bg-panel p-3 ${
-              tx ? "border-signal/30" : "border-live/30"
+            className={`rounded-r-md border-l-2 bg-panel py-3 pr-3 pl-4 ${
+              tx ? "border-signal/70" : "border-live/70"
             }`}
           >
             <div className="flex items-center gap-2 text-[11px] tracking-widest">
@@ -89,7 +89,7 @@ export default function TransmitLog({ entries }: { entries: UiLogEntry[] }) {
 
             <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <code
-                className={`rounded border px-2 py-1 text-lg font-bold tracking-[0.2em] ${
+                className={`rounded-sm border px-2 py-1 text-lg font-bold tracking-[0.2em] ${
                   tx
                     ? "border-signal/40 bg-signal/10 text-signal"
                     : "border-live/40 bg-live/10 text-live"
